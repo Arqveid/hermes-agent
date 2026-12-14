@@ -24,6 +24,7 @@ const _chatMessageFieldsExhaustive: {
 } = {}
 
 const COMPARED_FIELDS = [
+  'replyTo',
   'rowId',
   'persistedTurn',
   'durableComplete',

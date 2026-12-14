@@ -9,6 +9,7 @@ import {
   revokeDiscardedAttachmentPreviews
 } from './composer'
 import { connectionWire } from './connection-wire'
+import type { ReplyTarget } from './reply-target'
 import { $connection } from './session'
 import { knownOwnerForSession } from './session-states'
 
@@ -65,6 +66,8 @@ export interface QueuedPromptEntry {
    *  `id`). The first drain may already be admitted with its ack lost: under that id the edit would
    *  read as the original's retry and settle as delivered without ever running. */
   submissionId?: string
+  /** The message this queued prompt replies to; sent as `reply_to` when it drains. */
+  replyTo?: ReplyTarget
   attachments: ComposerAttachment[]
   queuedAt: number
 }
@@ -80,6 +83,8 @@ export interface EnqueueQueuedPromptPayload {
   attachments: ComposerAttachment[]
   displayText?: string
   displayKind?: 'hidden'
+  /** Quote-reply target captured when the draft was queued (HADESK-838). */
+  replyTo?: ReplyTarget
   /** Fenced `@terminal` transport. Runtime-only; never written to localStorage. */
   frozenTransport?: string
 }
@@ -408,6 +413,7 @@ export const enqueueQueuedPrompt = (
     text: payload.text,
     ...(payload.displayText ? { displayText: payload.displayText } : {}),
     ...(payload.displayKind ? { displayKind: payload.displayKind } : {}),
+    ...(payload.replyTo ? { replyTo: payload.replyTo } : {}),
     attachments: cloneAttachments(payload.attachments),
     queuedAt: Date.now()
   }

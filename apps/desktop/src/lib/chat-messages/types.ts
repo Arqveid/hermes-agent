@@ -3,6 +3,7 @@ import { type BillingBlock, type MessageCompletePayload, type PersistedTurn, typ
 
 import type { ErrorSurface } from '@/lib/error-surface'
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
+import type { ReplyTarget } from '@/store/reply-target'
 import type { MessageReaction, SessionMessage, UsageStats } from '@/types/hermes'
 
 export interface TimelinePartMetadata {
@@ -117,6 +118,9 @@ export type ChatMessage = {
   rowId?: number
   /** The send a stored prompt row holds (`display_metadata.submission_id`); its live copy's id is `user-<it>`. */
   submissionId?: string
+  /** The message this user turn replied to (`display_metadata.reply_to`): the quoted
+   *  header survives reload/compaction because the excerpt is stored with the row. */
+  replyTo?: ReplyTarget
   /** Something said to Voice Chat while a task ran (`display_metadata.voice_aside`): the mid-turn
    *  steer row, or the turn its leftover became. It continues that voice turn; it is not a new prompt. */
   voiceAside?: true

@@ -33,6 +33,7 @@ import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { consumePendingCredentialWarning, requestDesktopOnboarding } from '@/store/onboarding'
 import { trackPendingSubmission } from '@/store/pending-submissions'
 import { isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
+import { replyToWire } from '@/store/reply-target'
 import {
   $activeSessionId,
   $sessions,
@@ -891,7 +892,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         timestamp: submittedAt,
         attachmentRefs,
         // Said aloud as an aside's follow-up: the row the backend stores carries the same flag.
-        ...(options?.voiceAside && { voiceAside: true as const })
+        ...(options?.voiceAside && { voiceAside: true as const }),
+        // The quote header paints immediately; the stored row carries the same metadata.
+        ...(options?.replyTo && { replyTo: options.replyTo })
       })
 
       const releaseBusy = () => {
@@ -1385,6 +1388,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // (client saw idle, server still unwinding) redirects or interrupts
           // the live turn with text the user explicitly queued.
           ...((options?.fromQueue || queueAdmission) && { queued: true }),
+          ...(options?.replyTo && { reply_to: replyToWire(options.replyTo) }),
           ...(titlePreview && { title_preview: titlePreview })
         })
 

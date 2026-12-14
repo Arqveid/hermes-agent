@@ -33,6 +33,7 @@ import {
 import { activeGateway } from '@/store/gateway'
 import { notify } from '@/store/notifications'
 import { isReplyPaused, useReplyPaused } from '@/store/paused-replies'
+import { clearReplyTarget, type ReplyTarget, replyTargetFor } from '@/store/reply-target'
 import { $sessionsLoading } from '@/store/session'
 
 import { cloneAttachments, type QueueEditState } from '../composer-utils'
@@ -122,6 +123,20 @@ const isOwnerRefusal = (error: unknown) => typeof (error as { data?: { reason?: 
  * coordinator-owned `queueEditRef` so the draft engine can read the edit state
  * without a back-reference. Behaviour-identical to the inline original.
  */
+/** The value a queued send carries for its pending quote. */
+function replyParamFor(scopeKey: null | string | undefined): { replyTo?: ReplyTarget } {
+  const reply = replyTargetFor(scopeKey)
+
+  return reply ? { replyTo: reply } : {}
+}
+
+/** Drop the quote this send consumed, never a newer one chosen while it flew. */
+function clearCapturedReply(scopeKey: null | string | undefined, captured: { replyTo?: ReplyTarget }): void {
+  if (captured.replyTo && replyTargetFor(scopeKey) === captured.replyTo) {
+    clearReplyTarget(scopeKey)
+  }
+}
+
 export function useComposerQueue({
   activeQueueSessionKey,
   attachments,
@@ -159,6 +174,8 @@ export function useComposerQueue({
 }: UseComposerQueueArgs) {
   const { t } = useI18n()
   const scope = useComposerScope()
+  // The chat whose pending quote a queued send carries (the composer scope is authoritative).
+  const replyScope = scope.sessionKey ?? activeQueueSessionKey
 
   // Per-session slice (edge): re-renders only when THIS session's queue changes,
   // not on cross-session queue churn (the plain atom's map ref changes on every
@@ -428,6 +445,7 @@ export function useComposerQueue({
   const queueCurrentDraft = useCallback((submissionId?: string, prompt?: string) => {
     const draft = draftRef.current
     const text = prompt ?? draft
+    const replyParam = replyParamFor(replyScope)
 
     if (!activeQueueSessionKey || (!text.trim() && attachments.length === 0)) {
       return false
@@ -468,6 +486,7 @@ export function useComposerQueue({
         onSubmit(frozen.frozenTransport ?? frozen.text, {
           attachments: cloneAttachments(attachments),
           ...(frozen.displayText ? { displayText: frozen.displayText } : {}),
+          ...replyParam,
           fromQueue: true,
           sessionId: sessionId ?? null,
           storedSessionId: activeQueueSessionKey,
@@ -484,6 +503,8 @@ export function useComposerQueue({
             scope.attachments.removeOccurrences(attachments)
           }
 
+          clearCapturedReply(replyScope, replyParam)
+
           return true
         })
         .catch(() => false)
@@ -495,11 +516,14 @@ export function useComposerQueue({
         text: frozen.text,
         attachments,
         ...(frozen.displayText ? { displayText: frozen.displayText } : {}),
+        ...replyParam,
         ...(frozen.frozenTransport ? { frozenTransport: frozen.frozenTransport } : {})
       })
     ) {
       return false
     }
+
+    clearCapturedReply(replyScope, replyParam)
 
     clearDraft()
     // Queue entry retains blob: previews; revoke when the entry is discarded
@@ -508,7 +532,7 @@ export function useComposerQueue({
     triggerHaptic('selection')
 
     return true
-  }, [activeQueueSessionKey, attachments, clearDraft, draftRef, scope.attachments, onSubmit, replyPaused, sessionId, t.composer, t.desktop])
+  }, [activeQueueSessionKey, attachments, clearDraft, draftRef, replyScope, scope.attachments, onSubmit, replyPaused, sessionId, t.composer, t.desktop])
 
   // All queue drain paths share one lock + send-then-remove sequence.
   // `pickEntry` lets each caller choose head, by-id, or skip-edited, from the
@@ -553,6 +577,7 @@ export function useComposerQueue({
               attachments: entry.attachments,
               ...(resolved.displayText ? { displayText: resolved.displayText } : {}),
               ...(entry.displayKind ? { displayKind: entry.displayKind } : {}),
+              ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
               fromQueue: true,
               submission_id: queuedSubmissionId(entry),
               ...queueDrainTarget(drainQueueSessionKey, drainRuntimeSessionId)
