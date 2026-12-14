@@ -462,7 +462,7 @@ class SQLiteMessageRepository:
             return deactivate_messages_by_display_kind(holder, session_id, display_kind)
 
     def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str,
-                                                 display_kind: str,
+                                                 display_kind: Optional[str],
                                                  display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
         holder = self._store.holder()
         with _refusals(holder, session_id):

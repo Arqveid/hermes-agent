@@ -311,17 +311,18 @@ class MessageWritesMixin(MessageBase):
             self._deactivate(scope, session_id, row)
         return len(matched)
 
-    def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str, display_kind: str,
+    def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str, display_kind: Optional[str],
                                                  display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
         scope = self._backend.scope
         transcript = self._transcript(scope, session_id)
-        if transcript is None or not session_id or not content or not display_kind:
+        if transcript is None or not session_id or not content or not (display_kind or display_metadata):
             return False
         stored = _payload(NewMessage(role=role, content=content)).content
         for row in reversed(transcript.active()):
             if row.message.role == role and row.message.content == stored:
                 metadata = copy.deepcopy(dict(display_metadata)) if display_metadata else None
-                row.message = replace(row.message, display_kind=display_kind, display_metadata=metadata)
+                row.message = replace(row.message, display_kind=display_kind or row.message.display_kind,
+                                      display_metadata=metadata)
                 self._bump_transcript_revision(scope, session_id)
                 return True
         return False

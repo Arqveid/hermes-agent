@@ -5863,6 +5863,7 @@ export interface CanonicalReplaceQueuedParams {
   attachments?: CanonicalAttachment[] | null
   display_kind?: 'hidden' | null
   title_preview?: string | null
+  reply_to?: Record<string, unknown> | null
 }
 export interface SessionWorktreesResult {
   worktrees?: SessionWorktree[]

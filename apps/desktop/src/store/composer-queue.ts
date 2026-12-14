@@ -180,11 +180,20 @@ const toPersistedEntry = (entry: QueuedPromptEntry): QueuedPromptEntry => {
 
 /** Whether a queued entry can ride a mid-turn redirect: text-only, non-empty,
  *  not a slash command — the same gate `steerDraft` applies to the live draft
- *  (attachments can't ride a redirect; slash commands execute, not steer). */
-export const isSteerableEntry = (entry: Pick<QueuedPromptEntry, 'attachments' | 'text' | 'serverStatus'>): boolean => {
+ *  (attachments can't ride a redirect; slash commands execute, not steer).
+ *  A quote reply can't either: the steer wire has no reply target. */
+export const isSteerableEntry = (
+  entry: Pick<QueuedPromptEntry, 'attachments' | 'replyTo' | 'text' | 'serverStatus'>
+): boolean => {
   const text = entry.text.trim()
 
-  return !entry.serverStatus && Boolean(text) && entry.attachments.length === 0 && !SLASH_COMMAND_RE.test(text)
+  return (
+    !entry.serverStatus &&
+    Boolean(text) &&
+    entry.attachments.length === 0 &&
+    !entry.replyTo &&
+    !SLASH_COMMAND_RE.test(text)
+  )
 }
 
 type QueueState = Record<string, QueuedPromptEntry[]>

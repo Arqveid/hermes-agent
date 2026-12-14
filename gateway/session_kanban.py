@@ -281,10 +281,16 @@ def _worker_workspace(frame):
 def _run_worker_turns(agent, frame, history):
     context = json.loads(frame['policy'].get('kanban_json') or 'null')
     if context is None:
+        from agent.reply_quote import with_reply_context
         from gateway.session_display import worker_display_kwargs
+        display = worker_display_kwargs()
         author = frame.get('turn_author')
+        # HADESK-838: frame the quote for the model only; the managed worker's row keeps frame['text'].
+        model_text = with_reply_context(
+            frame['text'], (display.get('persist_user_display_metadata') or {}).get('reply_to'))
         with _worker_workspace(frame) as task_id:
-            return agent.run_conversation(frame['text'], conversation_history=history, **worker_display_kwargs(),
+            return agent.run_conversation(model_text, conversation_history=history,
+                                          persist_user_message=frame['text'], **display,
                                           **({'task_id': task_id} if task_id else {}),
                                           **({'turn_author': author} if author is not None else {}))
     from hermes_cli.turn_exit import credential_failure_flags, turn_exit_code
