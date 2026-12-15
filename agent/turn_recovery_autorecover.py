@@ -195,9 +195,9 @@ def wait_for_network(
     """Park the turn until the route's first hop accepts a connection again, then resume the same
     API call (``{"action": "continue"}``). ``None`` when this is not an offline failure (the hop
     answers, or the error carried an HTTP status), the wait is off, or its budget is spent — the
-    ordinary ladder then decides. Stop/interrupt ends the wait at once, like the ladder's."""
-    from agent.turn_recovery import interruptible_backoff_sleep
-
+    ordinary ladder then decides. Stop/interrupt ends the wait at once, like the ladder's.
+    A claimed gateway turn's wait is recorded as read-only evidence for its whole span
+    (``agent/turn_wait_evidence.py``) and dropped before any exit, the resumed call included."""
     cap_s = offline_wait_seconds()
     waited = _retry.offline_waited_s
     if (cap_s <= waited or classified.reason not in TRANSIENT_REASONS or classified.status_code is not None
@@ -209,6 +209,20 @@ def wait_for_network(
     reachable = hop_reachable(agent, hop)
     if reachable:
         return None
+    from agent.turn_wait_evidence import wait_cleared, wait_started
+    recorded = reachable is False and wait_started(agent, remaining_s=cap_s - waited)
+    try:
+        return _await_hop(agent, hop, reachable, cap_s, waited, _retry, messages=messages,
+                          conversation_history=conversation_history, api_call_count=api_call_count)
+    finally:
+        if recorded:  # gone before the same call resumes, or the turn stops, redirects or gives up
+            wait_cleared(agent)
+
+
+def _await_hop(agent: Any, hop: tuple[str, int], reachable: Optional[bool], cap_s: float, waited: float, _retry: Any,
+               *, messages: Any, conversation_history: Any, api_call_count: int) -> Optional[dict[str, Any]]:
+    from agent.turn_recovery import interruptible_backoff_sleep
+
     started, polls, announced = time.monotonic(), 0, False
     while not reachable:
         if reachable is False and not announced and not agent._interrupt_requested:

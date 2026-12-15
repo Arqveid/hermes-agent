@@ -39,6 +39,11 @@ def _terminal_key(admission_id: str) -> tuple[str, str]:
     return ("terminal_admission", "" + admission_id)
 
 
+def _wait_key(admission_id: str) -> tuple[str, str]:
+    """Meta key of a claim's recorded wait (``record_wait``)."""
+    return ("admission_wait", admission_id)
+
+
 def _result_key(admission_id: str) -> tuple[str, str]:
     """Meta key of a settlement's stored result."""
     return ("admission_result", admission_id)

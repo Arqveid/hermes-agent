@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Literal, Mapping
 
-from persistence.authority.admissions import ANY_HEAD, AdmissionRecord, CapturedResult, AdmissionGate, ClaimedAdmission, TurnBoundary, raise_gate, steer_replayed
+from persistence.authority.admissions import ANY_HEAD, AdmissionWait, merged_wait, wait_values, wait_view
+from persistence.authority.admissions import AdmissionRecord, CapturedResult, AdmissionGate, ClaimedAdmission, TurnBoundary, raise_gate, steer_replayed
 from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import AuthorityRefusal
 
@@ -50,6 +51,7 @@ class AdmissionWritesMixin:
             entry["generation"] += 1
             state.failpoints.hit(CLAIM_FAILPOINT)
             first.update(status="started", owner_epoch=epoch, generation=entry["generation"])
+            authority["meta"].pop(rows._wait_key(first["admission_id"]), None)
             return rows.claimed(first, rows.max_message_id(staged.scope), queued_owner_epoch)
 
     def return_claim(self, *, epoch: int, admission_id: str, generation: int, queued_owner_epoch: int | None) -> AdmissionRecord:
@@ -70,6 +72,7 @@ class AdmissionWritesMixin:
                 raise rows.stale("admission", admission_id)
             row.update(status="queued", owner_epoch=queued_owner_epoch, generation=None)
             session_runtime(authority, target)["generation"] = generation - 1
+            authority["meta"].pop(rows._wait_key(row["admission_id"]), None)
             return rows.record(row)
 
     def settle(self, *, epoch: int, admission_id: str, generation: int, outcome: str, result: Mapping[str, Any] | None = None,
@@ -94,9 +97,40 @@ class AdmissionWritesMixin:
             if result is not None:
                 self._store_result(authority, row, result)
             row.update(status="terminal", outcome=str(outcome))
+            authority["meta"].pop(rows._wait_key(admission_id), None)
             rows.settle_transfers(authority, epoch=epoch, generation=generation, transfers=transfers, outcome=outcome)
             rows.bump_revision(authority, target)
             return rows.record(row)
+
+    def record_wait(self, *, epoch: int, admission_id: str, generation: int, reason: str, first_observed_at: float,
+                    deadline_at: float) -> AdmissionWait:
+        first, deadline = wait_values(reason, first_observed_at, deadline_at)
+        state = self._state()
+        with state.transaction() as staged:
+            authority = staged.authority
+            state.require_epoch(authority, epoch)
+            row = rows.admission(authority, admission_id)
+            target = row["target_session_id"]
+            rows.require_session(staged.scope, target)
+            if (row["status"] != "started" or row["owner_epoch"] != epoch or type(generation) is not int or row["generation"] != generation
+                    or session_runtime(authority, target)["generation"] != generation):
+                raise rows.stale("admission", admission_id)
+            key = rows._wait_key(row["admission_id"])
+            record = merged_wait(authority["meta"].get(key), epoch=epoch, generation=generation, first=first, deadline=deadline)
+            authority["meta"][key] = record
+            return wait_view(row["admission_id"], record, row["status"], row["owner_epoch"], row["generation"])
+
+    def clear_wait(self, *, epoch: int, admission_id: str, generation: int) -> bool:
+        state = self._state()
+        with state.transaction() as staged:
+            authority = staged.authority
+            state.require_epoch(authority, epoch)
+            key = rows._wait_key(admission_id)
+            held = authority["meta"].get(key)
+            if held is None or held.get("epoch") != epoch or held.get("generation") != generation:
+                return False
+            del authority["meta"][key]
+            return True
 
     @staticmethod
     def _store_result(authority: dict[str, Any], row: Mapping[str, Any], result: Any) -> None:

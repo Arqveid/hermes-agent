@@ -479,6 +479,8 @@ gateway:
     state_yes: "Да ⚡"
     state_no: "Нет"
     queued: "**Очередь продолжений:** {count}"
+    network_wait: "**Network wait:** route unreachable since {since}, bounded to {deadline}. Continues by itself only in this gateway run; a restart does not resume it."
+    network_wait_interrupted: "**Network wait interrupted:** the gateway stopped while this turn waited for its route (since {since}). This record does not resume it."
     platforms: "**Подключённые платформы:** {platforms}"
   discard:
     nothing: "Нечего отбрасывать: в этом чате нет хода, потерянного при перезапуске."

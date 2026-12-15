@@ -375,6 +375,7 @@ class GatewayStatusCommandsMixin:
                   t("gateway.status.agent_running", state=state)]
         if queue_depth:
             lines.append(t("gateway.status.queued", count=queue_depth))
+        lines += await asyncio.to_thread(self._status_wait_lines, session_entry.session_id)
         if source.platform == Platform.MATRIX:
             scope = getattr(self.adapters.get(Platform.MATRIX), "_matrix_session_scope",
                             os.getenv("MATRIX_SESSION_SCOPE", "auto"))
@@ -392,6 +393,30 @@ class GatewayStatusCommandsMixin:
         lines += await asyncio.to_thread(self._status_account_usage_lines, source, fields["provider"])
         lines += await asyncio.to_thread(self._status_egress_lines, source)
         return "\n".join(lines)
+
+    def _status_wait_lines(self, session_id) -> list[str]:
+        """The recorded network wait of this conversation's claimed turn, read from the active
+        profile's admission ledger (``AdmissionRepository.wait``): evidence only. Reading writes
+        nothing, starts nothing and never claims a restart resumes the turn."""
+        from gateway.session_authorities import active_authority
+        from gateway.session_persistence import authority_persistence
+        authority = active_authority(self)
+        if authority is None or not session_id:
+            return []
+        try:
+            admissions = authority_persistence(authority).admissions
+            for record in admissions.list(session_id=authority.logical_owner(session_id)):
+                if record.status not in ("started", "unknown"):
+                    continue
+                wait = admissions.wait(admission_id=record.admission_id)
+                if wait is not None:
+                    def stamp(value):
+                        return time.strftime("%Y-%m-%d %H:%M", time.localtime(value))
+                    key = "gateway.status.network_wait" if wait.state == "waiting" else "gateway.status.network_wait_interrupted"
+                    return [t(key, since=stamp(wait.first_observed_at), deadline=stamp(wait.deadline_at))]
+        except Exception:
+            logger.debug("status: network wait evidence unreadable", exc_info=True)
+        return []
 
     def _declares_usage_policy(self, source, provider: str) -> bool:
         """Whether *provider*'s profile, as the owning profile resolves it, declares an

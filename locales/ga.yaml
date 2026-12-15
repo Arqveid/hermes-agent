@@ -479,6 +479,8 @@ gateway:
     state_yes: "Tá ⚡"
     state_no: "Níl"
     queued: "**Tascanna i scuaine:** {count}"
+    network_wait: "**Network wait:** route unreachable since {since}, bounded to {deadline}. Continues by itself only in this gateway run; a restart does not resume it."
+    network_wait_interrupted: "**Network wait interrupted:** the gateway stopped while this turn waited for its route (since {since}). This record does not resume it."
     platforms: "**Ardáin Cheangailte:** {platforms}"
   discard:
     nothing: "Níl aon rud le caitheamh amach: níl aon seal caillte ag an gcomhrá seo i n-atosú."

@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ANY_HEAD",
+    "WAIT_PREFIX",
+    "WAIT_ROUTE_UNREACHABLE",
     "ActiveReplace",
     "AdmissionGate",
     "AdmissionId",
@@ -30,6 +32,7 @@ __all__ = [
     "AdmissionRepository",
     "AdmissionResult",
     "AdmissionStatus",
+    "AdmissionWait",
     "AnyHead",
     "ApiTargetClaim",
     "CapturedResult",
@@ -42,8 +45,11 @@ __all__ = [
     "TranscriptRewrite",
     "TurnBoundary",
     "UnheldMedia",
+    "merged_wait",
     "raise_gate",
     "steer_replayed",
+    "wait_values",
+    "wait_view",
 ]
 
 #: Opaque identity of one admission row (the SQLite backend mints ``uuid4().hex``).
@@ -126,6 +132,67 @@ class AdmissionResult:
 
     record: AdmissionRecord
     result: Mapping[str, Any] | None
+
+
+#: The one wait reason recorded so far: the route's first hop refused or never answered a connection before any
+#: HTTP exchange. A refused route is not proof the host is offline, nor that the step is safe to replay.
+WAIT_ROUTE_UNREACHABLE = "route_unreachable"
+
+
+@dataclass(frozen=True, slots=True)
+class AdmissionWait:
+    """Read-only evidence that a started admission's turn was waiting for its route (``record_wait``).
+
+    ``state`` is decided at read time from the row, never stored: ``waiting`` while the row is still ``started`` at the
+    recorded ``(owner_epoch, generation)``, ``interrupted`` once that same claim went ``unknown`` (its owner ended while
+    waiting). Times are wall-clock seconds: ``first_observed_at`` when the wait was first recognised, ``deadline_at``
+    the original bound, neither ever moved later by a repeat record. This grants nothing: no resume, no replay."""
+
+    admission_id: str
+    owner_epoch: int
+    generation: int
+    reason: str
+    first_observed_at: float
+    deadline_at: float
+    state: Literal["waiting", "interrupted"]
+
+
+def wait_values(reason: Any, first_observed_at: Any, deadline_at: Any) -> tuple[float, float]:
+    """``record_wait``'s value checks, shared by every backend: ``invalid_params`` unless valid."""
+    import math
+    times = (first_observed_at, deadline_at)
+    if (reason != WAIT_ROUTE_UNREACHABLE or any(type(v) not in (int, float) or not math.isfinite(v) for v in times)
+            or deadline_at < first_observed_at):
+        raise AuthorityRefusal("invalid_params")
+    return float(first_observed_at), float(deadline_at)
+
+
+#: ``state_meta`` key prefix of a claim's wait record (beside the settled result's).
+WAIT_PREFIX = "gateway.admission.wait.v1."
+
+
+def merged_wait(held: Mapping[str, Any] | None, *, epoch: int, generation: int, first: float, deadline: float) -> dict[str, Any]:
+    """The record to store: a held record at this fence keeps its earlier times (a repeat never widens them)."""
+    if held is not None and held.get("epoch") == epoch and held.get("generation") == generation:
+        first, deadline = min(first, held["first_observed_at"]), min(deadline, held["deadline_at"])
+    return {"epoch": epoch, "generation": generation, "reason": WAIT_ROUTE_UNREACHABLE,
+            "first_observed_at": first, "deadline_at": deadline}
+
+
+def wait_view(admission_id: str, held: Mapping[str, Any] | None, status: str, owner_epoch: Any, generation: Any) -> AdmissionWait | None:
+    """The read of a stored record against its row's current claim (``AdmissionRepository.wait``)."""
+    if held is None or owner_epoch != held.get("epoch") or generation != held.get("generation"):
+        return None
+    state: Literal["waiting", "interrupted"]
+    if status == "started":
+        state = "waiting"
+    elif status == "unknown":
+        state = "interrupted"
+    else:
+        return None
+    return AdmissionWait(admission_id=admission_id, owner_epoch=held["epoch"], generation=held["generation"],
+                         reason=held["reason"], first_observed_at=held["first_observed_at"],
+                         deadline_at=held["deadline_at"], state=state)
 
 
 @dataclass(frozen=True, slots=True)
@@ -319,6 +386,17 @@ class AdmissionRepository(Protocol):
         """
         ...
 
+    def record_wait(self, *, epoch: int, admission_id: str, generation: int, reason: str, first_observed_at: float, deadline_at: float) -> AdmissionWait:
+        """Record that this claim's turn is waiting (evidence only; grants no resume or replay).
+
+        Order: values (``reason`` is :data:`WAIT_ROUTE_UNREACHABLE`, times finite, ``deadline_at >= first_observed_at``, else ``invalid_params``); epoch; the row (``not_found``); the composite fence of ``settle`` (``stale_generation``). A record already held at this fence keeps its earlier ``first_observed_at`` and earlier ``deadline_at``; a record of another fence is replaced. Answers the stored wait, ``state`` ``waiting``.
+        """
+        ...
+
+    def clear_wait(self, *, epoch: int, admission_id: str, generation: int) -> bool:
+        """Drop this claim's wait before its turn continues or stops: epoch (``stale_epoch``); True when a record at ``(epoch, generation)`` was deleted, False when none was (a record of another fence is left alone). ``claim``, ``return_claim`` and ``settle`` drop the row's record in their own writes (a returned claim's generation is reused)."""
+        ...
+
     def compact_api_payloads(self, *, admission_ids: Sequence[str]) -> int:
         """One write: each given row re-read under the candidate predicate and, when ``session_rules.api_payloads.compacted_api_payload`` changes its payload, rewritten with it; ``payload_digest`` is untouched. Returns the rows written."""
         ...
@@ -359,6 +437,10 @@ class AdmissionRepository(Protocol):
 
     def settled_result(self, *, admission_id: str, epoch: int | None = None, generation: int | None = None) -> AdmissionResult | None:
         """The row and its stored result. Without ``epoch``: the row (``not_found``), ``None`` unless it is terminal with a stored result. With ``epoch`` and ``generation``: epoch, the row (``not_found``), its owner (``stale_generation``); a row not terminal answers with result ``None``; a terminal row without a stored result refuses ``storage_unavailable``."""
+        ...
+
+    def wait(self, *, admission_id: str) -> AdmissionWait | None:
+        """The recorded wait of a row whose current claim recorded it: ``waiting`` while the row is ``started`` at the record's fence, ``interrupted`` when it is ``unknown`` at it; ``None`` otherwise (no record, terminal, requeued or reclaimed). Writes nothing."""
         ...
 
     def retired_replay(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: Literal['queue', 'steer', 'redirect'] = 'queue') -> AdmissionRecord | None:

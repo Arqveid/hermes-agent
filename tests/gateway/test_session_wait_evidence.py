@@ -1,0 +1,118 @@
+"""The drain binds network-wait evidence only for a native foreground Telegram turn, under the claim's own fence,
+for its own top-level agent; /status reads it back for the caller's conversation without writing anything."""
+from types import SimpleNamespace
+
+from agent.turn_wait_evidence import admission_wait
+from gateway.config import Platform
+from gateway import session_ingress
+from persistence.authority.admissions import AdmissionWait
+
+
+class _Admissions:
+    def __init__(self):
+        self.calls = []
+
+    def record_wait(self, **kw):
+        self.calls.append(("record", kw))
+
+    def clear_wait(self, **kw):
+        self.calls.append(("clear", kw))
+
+
+def _authority(admissions, lineage=None):
+    lineage = lineage or {"tip": "root", "root": "root"}
+    return SimpleNamespace(epoch=7, logical_owner=lambda sid: lineage.get(sid, sid), _store=SimpleNamespace(admissions=admissions))
+
+
+def _row(**payload):
+    return {"admission_id": "adm1", "generation": 3, "payload": payload or {"native_text_v1": {"text": "secret words"}}}
+
+
+def _bound(monkeypatch, authority, row, platform=Platform.TELEGRAM, internal=False):
+    monkeypatch.setattr(session_ingress, "authority_persistence", lambda a: a._store)
+    with session_ingress._wait_evidence(authority, SimpleNamespace(session_id="root"), row,
+                                        SimpleNamespace(platform=platform), SimpleNamespace(internal=internal)):
+        return admission_wait.get()
+
+
+def test_a_native_telegram_turn_binds_its_claims_fence(monkeypatch):
+    admissions = _Admissions()
+    binding = _bound(monkeypatch, _authority(admissions), _row())
+    assert admission_wait.get() is None  # bound only for the turn
+    agent = SimpleNamespace(platform="telegram", _delegate_depth=0, session_id="tip")  # compressed mid-turn
+    assert binding.owns(agent)
+    binding.record(10.0, 70.0)
+    binding.clear()
+    fence = {"epoch": 7, "admission_id": "adm1", "generation": 3}
+    assert admissions.calls == [("record", {**fence, "reason": "route_unreachable", "first_observed_at": 10.0, "deadline_at": 70.0}),
+                                ("clear", fence)]
+    assert "secret" not in repr(admissions.calls)
+
+
+def test_subagents_other_lineages_and_platforms_are_not_this_turn(monkeypatch):
+    binding = _bound(monkeypatch, _authority(_Admissions()), _row())
+    assert not binding.owns(SimpleNamespace(platform="telegram", _delegate_depth=1, session_id="tip"))
+    assert not binding.owns(SimpleNamespace(platform="subagent", _delegate_depth=0, session_id="tip"))
+    assert not binding.owns(SimpleNamespace(platform="telegram", _delegate_depth=0, session_id="sibling"))
+
+
+def test_unsupported_rows_bind_nothing(monkeypatch):
+    authority = _authority(_Admissions())
+    assert _bound(monkeypatch, authority, _row(text="api"), platform=Platform.TELEGRAM) is None
+    assert _bound(monkeypatch, authority, _row(), platform=Platform.API_SERVER) is None
+    assert _bound(monkeypatch, authority, _row(), platform=Platform.DISCORD) is None
+    assert _bound(monkeypatch, authority, _row(), internal=True) is None
+    assert _bound(monkeypatch, authority, {**_row(), "generation": None}) is None
+
+
+def _status_runner(monkeypatch, waits, statuses):
+    rows = [SimpleNamespace(admission_id=f"a{i}", status=s) for i, s in enumerate(statuses)]
+    reads = []
+
+    class _Reads:
+        def list(self, *, session_id):
+            reads.append(("list", session_id))
+            return rows
+
+        def wait(self, *, admission_id):
+            reads.append(("wait", admission_id))
+            return waits.get(admission_id)
+    authority = SimpleNamespace(logical_owner=lambda sid: "root", _store=SimpleNamespace(admissions=_Reads()))
+    monkeypatch.setattr("gateway.session_authorities.active_authority", lambda runner: authority)
+    monkeypatch.setattr("gateway.session_persistence.authority_persistence", lambda a: a._store)
+    return reads
+
+
+def _wait(state):
+    return AdmissionWait(admission_id="a0", owner_epoch=1, generation=1, reason="route_unreachable",
+                         first_observed_at=0.0, deadline_at=3600.0, state=state)
+
+
+def _lines():
+    from gateway.slash_commands_status import GatewayStatusCommandsMixin
+    return lambda sid: GatewayStatusCommandsMixin._status_wait_lines(SimpleNamespace(), sid)
+
+
+def test_status_reports_a_live_wait_honestly_and_only_reads(monkeypatch):
+    reads = _status_runner(monkeypatch, {"a0": _wait("waiting")}, ["started"])
+    lines = _lines()("tip")
+    assert len(lines) == 1 and "route unreachable" in lines[0] and "restart does not resume" in lines[0]
+    assert "192.0.2" not in lines[0] and "offline" not in lines[0].lower()
+    assert reads == [("list", "root"), ("wait", "a0")]
+
+
+def test_status_reports_an_interrupted_wait_without_promising_a_resume(monkeypatch):
+    _status_runner(monkeypatch, {"a0": _wait("interrupted")}, ["unknown"])
+    lines = _lines()("tip")
+    assert len(lines) == 1 and "interrupted" in lines[0] and "does not resume" in lines[0]
+
+
+def test_status_shows_nothing_without_a_wait_or_on_a_read_failure(monkeypatch):
+    _status_runner(monkeypatch, {}, ["started", "queued"])
+    assert _lines()("tip") == []
+
+    def broken(runner):
+        raise RuntimeError("store down")
+    monkeypatch.setattr("gateway.session_authorities.active_authority", lambda runner: SimpleNamespace(
+        logical_owner=broken, _store=None))
+    assert _lines()("tip") == []
