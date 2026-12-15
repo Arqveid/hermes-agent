@@ -63,7 +63,7 @@ def _run(monkeypatch, agent, sink, *, polls, sleep=None, retry=None):
     verdicts, seen = list(polls), []
     monkeypatch.setattr(autorecover, "offline_wait_seconds", lambda: 3600.0)
     monkeypatch.setattr(autorecover, "first_hop", lambda a: ("192.0.2.1", 9))
-    monkeypatch.setattr(autorecover, "hop_reachable", lambda a, hop: verdicts.pop(0))
+    monkeypatch.setattr(autorecover, "hop_reachable", lambda a, hop, **kwargs: verdicts.pop(0))
 
     def fake_sleep(agent, slice_s, _retry, **kw):
         seen.append(list(sink.events))
@@ -144,7 +144,7 @@ def test_no_binding_keeps_the_live_wait_unchanged(monkeypatch):
     monkeypatch.setattr(autorecover, "offline_wait_seconds", lambda: 3600.0)
     monkeypatch.setattr(autorecover, "first_hop", lambda a: ("192.0.2.1", 9))
     verdicts = [False, True]
-    monkeypatch.setattr(autorecover, "hop_reachable", lambda a, hop: verdicts.pop(0))
+    monkeypatch.setattr(autorecover, "hop_reachable", lambda a, hop, **kwargs: verdicts.pop(0))
     monkeypatch.setattr("agent.turn_recovery.interruptible_backoff_sleep", lambda *a, **k: None)
     classified = SimpleNamespace(reason=next(iter(autorecover.TRANSIENT_REASONS)), status_code=None)
     assert admission_wait.get() is None
