@@ -208,6 +208,7 @@ export function useBackgroundQueueDrain({
             attachments: liveEntry.attachments,
             ...(resolved.displayText ? { displayText: resolved.displayText } : {}),
             ...(liveEntry.displayKind ? { displayKind: liveEntry.displayKind } : {}),
+            ...(liveEntry.replyTo ? { replyTo: liveEntry.replyTo } : {}),
             fromQueue: true,
             submission_id: queuedSubmissionId(liveEntry),
             sessionId: runtimeSessionId,

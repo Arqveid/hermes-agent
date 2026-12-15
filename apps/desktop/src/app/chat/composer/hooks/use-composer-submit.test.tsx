@@ -24,6 +24,7 @@ import {
   setSecretRequest,
   setSudoRequest
 } from '@/store/prompts'
+import { clearReplyTarget, setReplyTarget } from '@/store/reply-target'
 import { hasOpenServerRequest, rememberServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import { $connection } from '@/store/session'
 import { $setupBeatRequests, parkSetupBeat } from '@/store/setup-beat'
@@ -535,6 +536,20 @@ describe('useComposerSubmit busy-turn routing', () => {
 
     await waitFor(() => expect(getQueuedPrompts('stored-session').map(({ text }) => text)).toEqual(['still here']))
     clearQueuedPrompts('stored-session')
+  })
+
+  it('queues a quoted draft instead of steering it without the quote', () => {
+    setReplyTarget('stored-session', { author: 'assistant', messageId: 'a1', excerpt: 'first option' })
+    const { hook, onSteer, queueCurrentDraft } = renderSubmitHook({ busy: true, busyInputMode: 'steer', text: 'why?' })
+
+    try {
+      act(() => hook.result.current.steerDraft('steer'))
+
+      expect(queueCurrentDraft).toHaveBeenCalledTimes(1)
+      expect(onSteer).not.toHaveBeenCalled()
+    } finally {
+      clearReplyTarget('stored-session')
+    }
   })
 
   it('runs slash commands immediately while busy', async () => {

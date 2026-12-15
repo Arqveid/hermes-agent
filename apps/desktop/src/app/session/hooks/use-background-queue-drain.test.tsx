@@ -121,6 +121,18 @@ describe('useBackgroundQueueDrain', () => {
     await waitFor(() => expect(getQueuedPrompts('stored-session-a')).toHaveLength(0))
   })
 
+  it('keeps the quote when a local reply drains after switching chats', async () => {
+    const replyTo = { author: 'assistant' as const, messageId: 'a1', excerpt: 'first option' }
+    const submitText = vi.fn(async () => true)
+    const runtimeMap = { current: new Map([['stored-session-a', 'rt-session-a']]) }
+    const entry = enqueueQueuedPrompt('stored-session-a', { text: 'why?', attachments: [], replyTo })!
+
+    render(<Harness runtimeMap={runtimeMap} submitText={submitText} />)
+
+    await waitFor(() => expect(getQueuedPrompts('stored-session-a')).toHaveLength(0))
+    expect(submitText).toHaveBeenCalledWith('why?', expect.objectContaining({ replyTo, submission_id: entry.id }))
+  })
+
   it('submits a queued entry once when two idle windows both drain it', async () => {
     // Web Locks are arbitrated across windows by the browser; jsdom has none.
     // A FIFO mutex per lock name stands in for it.
