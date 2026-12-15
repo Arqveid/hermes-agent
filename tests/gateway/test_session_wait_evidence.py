@@ -152,7 +152,7 @@ async def test_status_reads_only_the_selected_telegram_session(monkeypatch):
 
 def test_every_locale_translates_both_wait_lines_with_their_placeholders():
     from pathlib import Path
-    import yaml
+    import hermes_yaml as yaml
     packs = sorted(Path(__file__).resolve().parents[2].joinpath("locales").glob("*.yaml"))
     packs = [p for p in packs if not p.name.endswith(".tui.yaml")]
     status = {p.stem: yaml.safe_load(p.read_text(encoding="utf-8"))["gateway"]["status"] for p in packs}
