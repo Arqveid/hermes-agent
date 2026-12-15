@@ -519,8 +519,8 @@ gateway:
     state_yes: "Oui ⚡"
     state_no: "Non"
     queued: "**Suivis en file :** {count}"
-    network_wait: "**Network wait:** route unreachable since {since}, bounded to {deadline}. Continues by itself only in this gateway run; a restart does not resume it."
-    network_wait_interrupted: "**Network wait interrupted:** the gateway stopped while this turn waited for its route (since {since}). This record does not resume it."
+    network_wait: "**Attente réseau :** route injoignable depuis {since} ; limite d'attente {deadline}."
+    network_wait_interrupted: "**Attente réseau interrompue :** la passerelle s'est arrêtée pendant une attente commencée le {since}."
     platforms: "**Plateformes connectées :** {platforms}"
   discard:
     nothing: "Rien à ignorer : ce chat n'a aucun tour perdu lors d'un redémarrage."

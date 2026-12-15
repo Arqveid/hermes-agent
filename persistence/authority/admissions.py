@@ -394,7 +394,7 @@ class AdmissionRepository(Protocol):
         ...
 
     def clear_wait(self, *, epoch: int, admission_id: str, generation: int) -> bool:
-        """Drop this claim's wait before its turn continues or stops: epoch (``stale_epoch``); True when a record at ``(epoch, generation)`` was deleted, False when none was (a record of another fence is left alone). ``claim``, ``return_claim`` and ``settle`` drop the row's record in their own writes (a returned claim's generation is reused)."""
+        """Drop this claim's wait before its turn continues or stops: epoch (``stale_epoch``); True when a record at ``(epoch, generation)`` was deleted, False when none was (a record of another fence is left alone). ``claim``, ``return_claim``, ``settle`` and ``resolve_unknown`` drop the row's record in their own writes (a returned claim's generation is reused; a resolved row leaves no stale record)."""
         ...
 
     def compact_api_payloads(self, *, admission_ids: Sequence[str]) -> int:

@@ -100,3 +100,16 @@ def test_an_owner_ending_mid_wait_reads_interrupted_and_grants_nothing(backend, 
     with pytest.raises(AuthorityRefusal):
         store.admissions.claim(epoch=fresh, session_id=SESSION)
     assert store.admissions.get(admission_id=row.admission_id).status == "unknown"
+
+
+def test_resolving_an_interrupted_wait_leaves_no_record(backend, scope_a):
+    store = backend.open(scope_a)
+    epoch, row = _claimed(store)
+    _record(store, epoch, row)
+    fresh = store.runtime.begin_epoch(instance_id="instance-wait-3")
+    store.admissions.recover(epoch=fresh)
+    store.admissions.resolve_unknown(epoch=fresh, admission_id=row.admission_id, generation=row.generation)
+    # CONTRACT: the operator's resolution drops the record in its own write; nothing reads as waiting or interrupted.
+    assert store.admissions.get(admission_id=row.admission_id).status == "terminal"
+    assert store.admissions.wait(admission_id=row.admission_id) is None
+    assert store.admissions.clear_wait(epoch=fresh, admission_id=row.admission_id, generation=row.generation) is False

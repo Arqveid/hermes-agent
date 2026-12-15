@@ -375,7 +375,8 @@ class GatewayStatusCommandsMixin:
                   t("gateway.status.agent_running", state=state)]
         if queue_depth:
             lines.append(t("gateway.status.queued", count=queue_depth))
-        lines += await asyncio.to_thread(self._status_wait_lines, session_entry.session_id)
+        if source.platform == Platform.TELEGRAM:  # the only platform that records a wait so far
+            lines += await asyncio.to_thread(self._status_wait_lines, session_entry.session_id)
         if source.platform == Platform.MATRIX:
             scope = getattr(self.adapters.get(Platform.MATRIX), "_matrix_session_scope",
                             os.getenv("MATRIX_SESSION_SCOPE", "auto"))
@@ -395,9 +396,10 @@ class GatewayStatusCommandsMixin:
         return "\n".join(lines)
 
     def _status_wait_lines(self, session_id) -> list[str]:
-        """The recorded network wait of this conversation's claimed turn, read from the active
-        profile's admission ledger (``AdmissionRepository.wait``): evidence only. Reading writes
-        nothing, starts nothing and never claims a restart resumes the turn."""
+        """The recorded network wait of this Telegram conversation's claimed turn, read from the
+        active profile's admission ledger (``AdmissionRepository.wait``): evidence only. It shows the
+        observed start and original limit, or that the wait was interrupted; reading writes nothing,
+        starts nothing and says nothing about what a restart does."""
         from gateway.session_authorities import active_authority
         from gateway.session_persistence import authority_persistence
         authority = active_authority(self)

@@ -479,8 +479,8 @@ gateway:
     state_yes: "是 ⚡"
     state_no: "否"
     queued: "**排隊中的後續：** {count}"
-    network_wait: "**Network wait:** route unreachable since {since}, bounded to {deadline}. Continues by itself only in this gateway run; a restart does not resume it."
-    network_wait_interrupted: "**Network wait interrupted:** the gateway stopped while this turn waited for its route (since {since}). This record does not resume it."
+    network_wait: "**網路等待：** 自 {since} 起無法連線至路由；等待上限 {deadline}"
+    network_wait_interrupted: "**網路等待已中斷：** 閘道在自 {since} 開始的等待期間停止。"
     platforms: "**已連線平台：** {platforms}"
   discard:
     nothing: "沒有可捨棄的內容：此聊天沒有在重新啟動時遺失的回合。"

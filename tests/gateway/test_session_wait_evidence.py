@@ -96,15 +96,16 @@ def _lines():
 def test_status_reports_a_live_wait_honestly_and_only_reads(monkeypatch):
     reads = _status_runner(monkeypatch, {"a0": _wait("waiting")}, ["started"])
     lines = _lines()("tip")
-    assert len(lines) == 1 and "route unreachable" in lines[0] and "restart does not resume" in lines[0]
+    assert len(lines) == 1 and "route unreachable since" in lines[0] and "wait limit" in lines[0]
+    assert "restart" not in lines[0] and "resume" not in lines[0]
     assert "192.0.2" not in lines[0] and "offline" not in lines[0].lower()
     assert reads == [("list", "root"), ("wait", "a0")]
 
 
-def test_status_reports_an_interrupted_wait_without_promising_a_resume(monkeypatch):
+def test_status_reports_an_interrupted_wait_without_promising_a_restart_outcome(monkeypatch):
     _status_runner(monkeypatch, {"a0": _wait("interrupted")}, ["unknown"])
     lines = _lines()("tip")
-    assert len(lines) == 1 and "interrupted" in lines[0] and "does not resume" in lines[0]
+    assert len(lines) == 1 and "interrupted" in lines[0] and "restart" not in lines[0] and "resume" not in lines[0]
 
 
 def test_status_shows_nothing_without_a_wait_or_on_a_read_failure(monkeypatch):
@@ -116,3 +117,31 @@ def test_status_shows_nothing_without_a_wait_or_on_a_read_failure(monkeypatch):
     monkeypatch.setattr("gateway.session_authorities.active_authority", lambda runner: SimpleNamespace(
         logical_owner=broken, _store=None))
     assert _lines()("tip") == []
+
+
+def test_status_reads_a_wait_only_on_telegram():
+    import inspect
+    from gateway.slash_commands_status import GatewayStatusCommandsMixin
+    source = inspect.getsource(GatewayStatusCommandsMixin._handle_status_command)
+    guard = source.index("if source.platform == Platform.TELEGRAM:")
+    assert source.count("_status_wait_lines") == 1 and guard < source.index("_status_wait_lines") < guard + 160
+
+
+def test_every_locale_translates_both_wait_lines_with_their_placeholders():
+    from pathlib import Path
+    import yaml
+    packs = sorted(Path(__file__).resolve().parents[2].joinpath("locales").glob("*.yaml"))
+    packs = [p for p in packs if not p.name.endswith(".tui.yaml")]
+    status = {p.stem: yaml.safe_load(p.read_text(encoding="utf-8"))["gateway"]["status"] for p in packs}
+    assert len(status) == 17
+    for lang, lines in status.items():
+        assert {"{since}", "{deadline}"} <= set(_fields(lines["network_wait"])), lang
+        assert _fields(lines["network_wait_interrupted"]) == ["{since}"], lang
+        if lang != "en":
+            assert lines["network_wait"] != status["en"]["network_wait"], lang
+            assert lines["network_wait_interrupted"] != status["en"]["network_wait_interrupted"], lang
+
+
+def _fields(text):
+    import re
+    return re.findall(r"\{[a-z_]+\}", text)

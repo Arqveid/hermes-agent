@@ -286,6 +286,7 @@ class AdmissionWritesMixin:
             rows.retire_workers(authority, row, row["owner_epoch"])
             state.failpoints.hit(SETTLE_FAILPOINT)
             row.update(status="terminal", outcome=outcome)
+            authority["meta"].pop(rows._wait_key(admission_id), None)
             rows.bump_revision(authority, target)
             return rows.record(row)
 

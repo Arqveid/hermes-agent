@@ -479,8 +479,8 @@ gateway:
     state_yes: "예 ⚡"
     state_no: "아니오"
     queued: "**대기 중인 후속 작업:** {count}"
-    network_wait: "**Network wait:** route unreachable since {since}, bounded to {deadline}. Continues by itself only in this gateway run; a restart does not resume it."
-    network_wait_interrupted: "**Network wait interrupted:** the gateway stopped while this turn waited for its route (since {since}). This record does not resume it."
+    network_wait: "**네트워크 대기:** {since}부터 경로에 연결할 수 없음, 대기 한도 {deadline}"
+    network_wait_interrupted: "**네트워크 대기 중단:** {since}에 시작된 대기 중에 게이트웨이가 멈췄어요."
     platforms: "**연결된 플랫폼:** {platforms}"
   discard:
     nothing: "버릴 것이 없습니다: 이 채팅에는 재시작으로 손실된 턴이 없습니다."

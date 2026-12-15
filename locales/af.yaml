@@ -479,8 +479,8 @@ gateway:
     state_yes: "Ja ⚡"
     state_no: "Nee"
     queued: "**Opgehoopte opvolge:** {count}"
-    network_wait: "**Network wait:** route unreachable since {since}, bounded to {deadline}. Continues by itself only in this gateway run; a restart does not resume it."
-    network_wait_interrupted: "**Network wait interrupted:** the gateway stopped while this turn waited for its route (since {since}). This record does not resume it."
+    network_wait: "**Netwerkwag:** roete onbereikbaar sedert {since}; waglimiet {deadline}."
+    network_wait_interrupted: "**Netwerkwag onderbreek:** die gateway het gestop tydens 'n wag wat om {since} begin het."
     platforms: "**Verbinde Platforms:** {platforms}"
   discard:
     nothing: "Niks om weg te gooi nie: hierdie klets het geen beurt wat in 'n herbegin verlore is nie."

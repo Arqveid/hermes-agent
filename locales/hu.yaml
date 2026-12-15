@@ -482,8 +482,8 @@ gateway:
     state_yes: "Igen ⚡"
     state_no: "Nem"
     queued: "**Sorban álló folytatások:** {count}"
-    network_wait: "**Network wait:** route unreachable since {since}, bounded to {deadline}. Continues by itself only in this gateway run; a restart does not resume it."
-    network_wait_interrupted: "**Network wait interrupted:** the gateway stopped while this turn waited for its route (since {since}). This record does not resume it."
+    network_wait: "**Hálózati várakozás:** az útvonal elérhetetlen ekkortól: {since}; várakozási korlát: {deadline}."
+    network_wait_interrupted: "**Hálózati várakozás megszakadt:** a gateway leállt egy várakozás közben, amely ekkor kezdődött: {since}."
     platforms: "**Csatlakoztatott platformok:** {platforms}"
   discard:
     nothing: "Nincs mit elvetni: ebben a csevegésben nem veszett el kör újraindításkor."

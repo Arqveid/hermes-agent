@@ -502,6 +502,7 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
         _retire_admission_workers(conn, row, row['owner_epoch'])
         conn.execute("UPDATE session_admissions SET status='terminal',outcome=? WHERE admission_id=?",
                      (outcome, admission_id))
+        conn.execute('DELETE FROM state_meta WHERE key=?', (WAIT_PREFIX + admission_id,))  # resolved: no stale wait
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)

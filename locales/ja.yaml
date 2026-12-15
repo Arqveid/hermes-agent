@@ -479,8 +479,8 @@ gateway:
     state_yes: "はい ⚡"
     state_no: "いいえ"
     queued: "**キュー内の後続:** {count}"
-    network_wait: "**Network wait:** route unreachable since {since}, bounded to {deadline}. Continues by itself only in this gateway run; a restart does not resume it."
-    network_wait_interrupted: "**Network wait interrupted:** the gateway stopped while this turn waited for its route (since {since}). This record does not resume it."
+    network_wait: "**ネットワーク待機:** {since} からルートに到達できません。待機期限: {deadline}"
+    network_wait_interrupted: "**ネットワーク待機の中断:** {since} に始まった待機中にゲートウェイが停止しました。"
     platforms: "**接続プラットフォーム:** {platforms}"
   discard:
     nothing: "破棄するものはありません: このチャットに再起動で失われたターンはありません。"
