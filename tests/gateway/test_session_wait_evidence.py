@@ -2,6 +2,8 @@
 for its own top-level agent; /status reads it back for the caller's conversation without writing anything."""
 from types import SimpleNamespace
 
+import pytest
+
 from agent.turn_wait_evidence import admission_wait
 from gateway.config import Platform
 from gateway import session_ingress
@@ -72,12 +74,12 @@ def _status_runner(monkeypatch, waits, statuses):
     class _Reads:
         def list(self, *, session_id):
             reads.append(("list", session_id))
-            return rows
+            return rows if session_id == "root" else []
 
         def wait(self, *, admission_id):
             reads.append(("wait", admission_id))
             return waits.get(admission_id)
-    authority = SimpleNamespace(logical_owner=lambda sid: "root", _store=SimpleNamespace(admissions=_Reads()))
+    authority = _authority(_Reads())
     monkeypatch.setattr("gateway.session_authorities.active_authority", lambda runner: authority)
     monkeypatch.setattr("gateway.session_persistence.authority_persistence", lambda a: a._store)
     return reads
@@ -121,12 +123,31 @@ def test_status_shows_nothing_without_a_wait_or_on_a_read_failure(monkeypatch):
     assert _lines()("tip") == []
 
 
-def test_status_reads_a_wait_only_on_telegram():
-    import inspect
-    from gateway.slash_commands_status import GatewayStatusCommandsMixin
-    source = inspect.getsource(GatewayStatusCommandsMixin._handle_status_command)
-    guard = source.index("if source.platform == Platform.TELEGRAM:")
-    assert source.count("_status_wait_lines") == 1 and guard < source.index("_status_wait_lines") < guard + 160
+@pytest.mark.asyncio
+async def test_status_reads_only_the_selected_telegram_session(monkeypatch):
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+    from tests.gateway.test_status_command import _make_event, _runner_with_session_override
+
+    runner = _runner_with_session_override({"model": "local", "provider": "custom"}, last_prompt_tokens=0)
+    runner._resolve_route_context = AsyncMock(return_value=None)
+    runner._status_egress_lines = lambda source: []
+    runner._status_account_usage_lines = lambda source, provider: []
+    selected = runner.session_store.get_or_create_session
+    selected.return_value = replace(selected.return_value, session_id="tip")
+    reads = _status_runner(monkeypatch, {"a0": _wait("started")}, ["started"])
+    telegram = _make_event("/status")
+    assert "Network wait recorded" in await runner._handle_status_command(telegram)
+    assert reads == [("list", "root"), ("wait", "a0")]
+
+    reads.clear()
+    discord = _make_event("/status", platform=Platform.DISCORD)
+    assert "Network wait recorded" not in await runner._handle_status_command(discord)
+    assert not reads
+
+    selected.return_value = replace(selected.return_value, session_id="other")
+    assert "Network wait recorded" not in await runner._handle_status_command(telegram)
+    assert reads == [("list", "other")]
 
 
 def test_every_locale_translates_both_wait_lines_with_their_placeholders():
