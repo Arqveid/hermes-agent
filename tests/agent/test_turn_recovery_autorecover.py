@@ -177,6 +177,7 @@ def _closed_port():
         return s.getsockname()[1]
 
 
+@pytest.mark.real_retry_backoff
 def test_offline_turn_waits_for_the_network_then_resumes_the_same_call(monkeypatch):
     """Retries AND every ladder cycle are spent (5 min into an outage); the route's first hop refuses
     TCP. The turn must park — no cycle spent — and resume the same call once the hop answers again,
@@ -389,12 +390,14 @@ def test_reconnect_after_wait_limit_cannot_restart_the_call(monkeypatch, overrun
     assert not any("Network back" in s for s in agent.statuses)
 
 
+@pytest.mark.real_retry_backoff
 def test_offline_poll_intervals_are_bounded():
     from agent.turn_recovery_autorecover import poll_slice
     for polls, (low, high) in enumerate(((4, 6), (8, 12), (12, 18), (12, 18))):
         assert low <= poll_slice(polls) <= high
 
 
+@pytest.mark.real_retry_backoff
 @pytest.mark.parametrize("spent", [0.0, 57.0])
 def test_overlapping_waits_resume_staggered_inside_budget_and_stop_still_wins(_probe_tables, monkeypatch, spent):
     import threading
