@@ -48,26 +48,21 @@ def _binding_for(agent: Any) -> WaitBinding | None:
         return None
 
 
-def wait_started(agent: Any, *, remaining_s: float) -> bool:
-    """Record that ``agent``'s turn now waits for its route, bounded ``remaining_s`` from now. False when
-    nothing was recorded (no binding, another agent, or the write was refused)."""
+def wait_started(agent: Any, *, remaining_s: float) -> WaitBinding | None:
+    """Return the exact claim binding that recorded this wait, for cleanup on exit."""
     binding = _binding_for(agent)
     if binding is None:
-        return False
+        return None
     now = time.time()
     try:
         binding.record(now, now + max(float(remaining_s), 0.0))
-        return True
+        return binding
     except Exception:
         logger.debug("wait evidence: record refused or failed", exc_info=True)
-        return False
+        return None
 
 
-def wait_cleared(agent: Any) -> None:
-    """Drop the record before the turn continues, stops or gives up its wait."""
-    binding = _binding_for(agent)
-    if binding is None:
-        return
+def wait_cleared(binding: WaitBinding) -> None:
     try:
         binding.clear()
     except Exception:

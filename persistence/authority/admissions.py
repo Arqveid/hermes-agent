@@ -143,9 +143,8 @@ WAIT_ROUTE_UNREACHABLE = "route_unreachable"
 class AdmissionWait:
     """Read-only evidence that a started admission's turn was waiting for its route (``record_wait``).
 
-    ``state`` is decided at read time from the row, never stored: ``waiting`` while the row is still ``started`` at the
-    recorded ``(owner_epoch, generation)``, ``interrupted`` once that same claim went ``unknown`` (its owner ended while
-    waiting). Times are wall-clock seconds: ``first_observed_at`` when the wait was first recognised, ``deadline_at``
+    ``claim_status`` describes the admission, not current connectivity. A failed cleanup can leave a record
+    after the route recovers. Times are wall-clock seconds: ``first_observed_at`` when the wait was recognised, ``deadline_at``
     the original bound, neither ever moved later by a repeat record. This grants nothing: no resume, no replay."""
 
     admission_id: str
@@ -154,7 +153,7 @@ class AdmissionWait:
     reason: str
     first_observed_at: float
     deadline_at: float
-    state: Literal["waiting", "interrupted"]
+    claim_status: Literal["started", "unknown"]
 
 
 def wait_values(reason: Any, first_observed_at: Any, deadline_at: Any) -> tuple[float, float]:
@@ -183,16 +182,11 @@ def wait_view(admission_id: str, held: Mapping[str, Any] | None, status: str, ow
     """The read of a stored record against its row's current claim (``AdmissionRepository.wait``)."""
     if held is None or owner_epoch != held.get("epoch") or generation != held.get("generation"):
         return None
-    state: Literal["waiting", "interrupted"]
-    if status == "started":
-        state = "waiting"
-    elif status == "unknown":
-        state = "interrupted"
-    else:
+    if status not in ("started", "unknown"):
         return None
     return AdmissionWait(admission_id=admission_id, owner_epoch=held["epoch"], generation=held["generation"],
                          reason=held["reason"], first_observed_at=held["first_observed_at"],
-                         deadline_at=held["deadline_at"], state=state)
+                         deadline_at=held["deadline_at"], claim_status=status)
 
 
 @dataclass(frozen=True, slots=True)
@@ -389,7 +383,7 @@ class AdmissionRepository(Protocol):
     def record_wait(self, *, epoch: int, admission_id: str, generation: int, reason: str, first_observed_at: float, deadline_at: float) -> AdmissionWait:
         """Record that this claim's turn is waiting (evidence only; grants no resume or replay).
 
-        Order: values (``reason`` is :data:`WAIT_ROUTE_UNREACHABLE`, times finite, ``deadline_at >= first_observed_at``, else ``invalid_params``); epoch; the row (``not_found``); the composite fence of ``settle`` (``stale_generation``). A record already held at this fence keeps its earlier ``first_observed_at`` and earlier ``deadline_at``; a record of another fence is replaced. Answers the stored wait, ``state`` ``waiting``.
+        Order: values (``reason`` is :data:`WAIT_ROUTE_UNREACHABLE`, times finite, ``deadline_at >= first_observed_at``, else ``invalid_params``); epoch; the row (``not_found``); the composite fence of ``settle`` (``stale_generation``). A record already held at this fence keeps its earlier ``first_observed_at`` and earlier ``deadline_at``; a record of another fence is replaced. Answers the stored wait, ``claim_status`` set to ``started``.
         """
         ...
 
@@ -440,7 +434,7 @@ class AdmissionRepository(Protocol):
         ...
 
     def wait(self, *, admission_id: str) -> AdmissionWait | None:
-        """The recorded wait of a row whose current claim recorded it: ``waiting`` while the row is ``started`` at the record's fence, ``interrupted`` when it is ``unknown`` at it; ``None`` otherwise (no record, terminal, requeued or reclaimed). Writes nothing."""
+        """The recorded wait of a matching ``started`` or ``unknown`` claim, otherwise ``None``. Writes nothing."""
         ...
 
     def retired_replay(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: Literal['queue', 'steer', 'redirect'] = 'queue') -> AdmissionRecord | None:

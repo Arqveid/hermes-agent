@@ -483,8 +483,8 @@ gateway:
     state_yes: "Yes ⚡"
     state_no: "No"
     queued: "**Queued follow-ups:** {count}"
-    network_wait: "**Network wait:** route unreachable since {since}; wait limit {deadline}."
-    network_wait_interrupted: "**Network wait interrupted:** the gateway stopped during a wait that began {since}."
+    network_wait: "**Network wait recorded:** {since}; original limit {deadline}."
+    network_wait_interrupted: "**Unresolved turn:** network wait recorded at {since}."
     platforms: "**Connected Platforms:** {platforms}"
   discard:
     nothing: "Nothing to discard: this chat has no turn lost in a restart."

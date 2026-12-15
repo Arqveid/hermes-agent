@@ -30,7 +30,7 @@ def test_a_recorded_wait_reads_back_at_its_fence_and_never_widens(backend, scope
     epoch, row = _claimed(store)
     before = store.admissions.get(admission_id=row.admission_id)
     wait = _record(store, epoch, row)
-    assert (wait.state, wait.owner_epoch, wait.generation, wait.reason) == ("waiting", epoch, row.generation, WAIT_ROUTE_UNREACHABLE)
+    assert (wait.claim_status, wait.owner_epoch, wait.generation, wait.reason) == ("started", epoch, row.generation, WAIT_ROUTE_UNREACHABLE)
     # CONTRACT: a repeat keeps the first observation and the original deadline; an earlier deadline narrows it.
     assert (_record(store, epoch, row, first=500.0, deadline=9000.0).first_observed_at,
             store.admissions.wait(admission_id=row.admission_id).deadline_at) == (100.0, 3700.0)
@@ -85,14 +85,14 @@ def test_a_requeued_or_reclaimed_row_never_reads_an_older_claims_wait(backend, s
     assert again.admission_id == row.admission_id and store.admissions.wait(admission_id=row.admission_id) is None
 
 
-def test_an_owner_ending_mid_wait_reads_interrupted_and_grants_nothing(backend, scope_a):
+def test_an_unknown_claim_retains_evidence_and_grants_nothing(backend, scope_a):
     store = backend.open(scope_a)
     epoch, row = _claimed(store)
     _record(store, epoch, row)
     fresh = store.runtime.begin_epoch(instance_id="instance-wait-2")
     store.admissions.recover(epoch=fresh)
     wait = store.admissions.wait(admission_id=row.admission_id)
-    assert (wait.state, wait.owner_epoch, wait.first_observed_at, wait.deadline_at) == ("interrupted", epoch, 100.0, 3700.0)
+    assert (wait.claim_status, wait.owner_epoch, wait.first_observed_at, wait.deadline_at) == ("unknown", epoch, 100.0, 3700.0)
     # CONTRACT: the evidence is no claim: the row stays unknown and the next owner cannot record over it.
     assert store.admissions.get(admission_id=row.admission_id).status == "unknown"
     with pytest.raises(FenceStale):
@@ -109,7 +109,7 @@ def test_resolving_an_interrupted_wait_leaves_no_record(backend, scope_a):
     fresh = store.runtime.begin_epoch(instance_id="instance-wait-3")
     store.admissions.recover(epoch=fresh)
     store.admissions.resolve_unknown(epoch=fresh, admission_id=row.admission_id, generation=row.generation)
-    # CONTRACT: the operator's resolution drops the record in its own write; nothing reads as waiting or interrupted.
+    # CONTRACT: the operator’s resolution drops the record in its own write.
     assert store.admissions.get(admission_id=row.admission_id).status == "terminal"
     assert store.admissions.wait(admission_id=row.admission_id) is None
     assert store.admissions.clear_wait(epoch=fresh, admission_id=row.admission_id, generation=row.generation) is False

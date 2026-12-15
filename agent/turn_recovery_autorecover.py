@@ -210,13 +210,13 @@ def wait_for_network(
     if reachable:
         return None
     from agent.turn_wait_evidence import wait_cleared, wait_started
-    recorded = reachable is False and wait_started(agent, remaining_s=cap_s - waited)
+    binding = wait_started(agent, remaining_s=cap_s - waited) if reachable is False else None
     try:
         return _await_hop(agent, hop, reachable, cap_s, waited, _retry, messages=messages,
                           conversation_history=conversation_history, api_call_count=api_call_count)
     finally:
-        if recorded:  # gone before the same call resumes, or the turn stops, redirects or gives up
-            wait_cleared(agent)
+        if binding is not None:
+            wait_cleared(binding)
 
 
 def _await_hop(agent: Any, hop: tuple[str, int], reachable: Optional[bool], cap_s: float, waited: float, _retry: Any,

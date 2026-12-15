@@ -396,10 +396,7 @@ class GatewayStatusCommandsMixin:
         return "\n".join(lines)
 
     def _status_wait_lines(self, session_id) -> list[str]:
-        """The recorded network wait of this Telegram conversation's claimed turn, read from the
-        active profile's admission ledger (``AdmissionRepository.wait``): evidence only. It shows the
-        observed start and original limit, or that the wait was interrupted; reading writes nothing,
-        starts nothing and says nothing about what a restart does."""
+        """A recorded wait is historical evidence, not a live connectivity check."""
         from gateway.session_authorities import active_authority
         from gateway.session_persistence import authority_persistence
         authority = active_authority(self)
@@ -414,7 +411,7 @@ class GatewayStatusCommandsMixin:
                 if wait is not None:
                     def stamp(value):
                         return time.strftime("%Y-%m-%d %H:%M", time.localtime(value))
-                    key = "gateway.status.network_wait" if wait.state == "waiting" else "gateway.status.network_wait_interrupted"
+                    key = "gateway.status.network_wait" if wait.claim_status == "started" else "gateway.status.network_wait_interrupted"
                     return [t(key, since=stamp(wait.first_observed_at), deadline=stamp(wait.deadline_at))]
         except Exception:
             logger.debug("status: network wait evidence unreadable", exc_info=True)

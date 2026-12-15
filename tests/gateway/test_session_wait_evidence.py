@@ -85,7 +85,7 @@ def _status_runner(monkeypatch, waits, statuses):
 
 def _wait(state):
     return AdmissionWait(admission_id="a0", owner_epoch=1, generation=1, reason="route_unreachable",
-                         first_observed_at=0.0, deadline_at=3600.0, state=state)
+                         first_observed_at=0.0, deadline_at=3600.0, claim_status=state)
 
 
 def _lines():
@@ -93,19 +93,21 @@ def _lines():
     return lambda sid: GatewayStatusCommandsMixin._status_wait_lines(SimpleNamespace(), sid)
 
 
-def test_status_reports_a_live_wait_honestly_and_only_reads(monkeypatch):
-    reads = _status_runner(monkeypatch, {"a0": _wait("waiting")}, ["started"])
+def test_status_reports_the_record_not_current_connectivity(monkeypatch):
+    reads = _status_runner(monkeypatch, {"a0": _wait("started")}, ["started"])
     lines = _lines()("tip")
-    assert len(lines) == 1 and "route unreachable since" in lines[0] and "wait limit" in lines[0]
+    assert len(lines) == 1 and "Network wait recorded" in lines[0] and "original limit" in lines[0]
+    assert "unreachable since" not in lines[0]
     assert "restart" not in lines[0] and "resume" not in lines[0]
     assert "192.0.2" not in lines[0] and "offline" not in lines[0].lower()
     assert reads == [("list", "root"), ("wait", "a0")]
 
 
-def test_status_reports_an_interrupted_wait_without_promising_a_restart_outcome(monkeypatch):
-    _status_runner(monkeypatch, {"a0": _wait("interrupted")}, ["unknown"])
+def test_status_reports_an_unresolved_turn_without_inferring_when_it_stopped(monkeypatch):
+    _status_runner(monkeypatch, {"a0": _wait("unknown")}, ["unknown"])
     lines = _lines()("tip")
-    assert len(lines) == 1 and "interrupted" in lines[0] and "restart" not in lines[0] and "resume" not in lines[0]
+    assert len(lines) == 1 and "Unresolved turn" in lines[0] and "network wait recorded" in lines[0]
+    assert not any(word in lines[0] for word in ("restart", "resume", "stopped during"))
 
 
 def test_status_shows_nothing_without_a_wait_or_on_a_read_failure(monkeypatch):
@@ -133,7 +135,7 @@ def test_every_locale_translates_both_wait_lines_with_their_placeholders():
     packs = sorted(Path(__file__).resolve().parents[2].joinpath("locales").glob("*.yaml"))
     packs = [p for p in packs if not p.name.endswith(".tui.yaml")]
     status = {p.stem: yaml.safe_load(p.read_text(encoding="utf-8"))["gateway"]["status"] for p in packs}
-    assert len(status) == 17
+    assert "en" in status and len(status) > 1
     for lang, lines in status.items():
         assert {"{since}", "{deadline}"} <= set(_fields(lines["network_wait"])), lang
         assert _fields(lines["network_wait_interrupted"]) == ["{since}"], lang

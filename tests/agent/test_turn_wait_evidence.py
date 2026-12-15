@@ -87,6 +87,17 @@ def test_the_wait_is_recorded_while_waiting_and_dropped_before_the_same_call_res
     assert sink.events == [("record", 3600.0), ("clear",)]
 
 
+def test_cleanup_uses_the_original_claim_even_if_the_session_changes(monkeypatch):
+    sink = _Sink()
+
+    def rotate(agent, retry):
+        agent.session_id = "another-session"
+
+    verdict, _ = _run(monkeypatch, _Agent(), sink, polls=[False, True], sleep=rotate)
+    assert verdict == {"action": "continue"}
+    assert sink.events == [("record", 3600.0), ("clear",)]
+
+
 def test_a_second_wait_in_the_same_call_records_only_the_remaining_budget(monkeypatch):
     sink = _Sink()
     _run(monkeypatch, _Agent(), sink, polls=[False, True], retry=TurnRetryState(offline_waited_s=600.0))

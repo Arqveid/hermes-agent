@@ -479,8 +479,8 @@ gateway:
     state_yes: "Ja ⚡"
     state_no: "Nein"
     queued: "**Wartende Folgenachrichten:** {count}"
-    network_wait: "**Netzwerk-Wartezeit:** Route seit {since} nicht erreichbar; Wartelimit {deadline}."
-    network_wait_interrupted: "**Netzwerk-Wartezeit unterbrochen:** Das Gateway wurde während einer Wartezeit beendet, die {since} begann."
+    network_wait: "**Netzwerkwartezeit erfasst:** {since}; ursprüngliche Frist: {deadline}."
+    network_wait_interrupted: "**Ungeklärter Durchlauf:** Netzwerkwartezeit um {since} erfasst."
     platforms: "**Verbundene Plattformen:** {platforms}"
   discard:
     nothing: "Nichts zu verwerfen: In diesem Chat ging bei einem Neustart kein Turn verloren."
