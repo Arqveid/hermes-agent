@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from hermes_constants import get_hermes_home, hermes_home_key
+from persistence import AuthorityRefusal
 from persistence.authority.coordination import (
     DELEGATION_CLAIM_STALE_SECONDS, DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ORPHAN_STALE_SECONDS,
     DELEGATION_REPLAY_MAX_AGE_SECONDS, OwnerStamp,
@@ -849,10 +850,14 @@ def _register_dispatch(
             live_units = sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES)
         _persist_dispatch(record)
     except BaseException as exc:
+        conflict = isinstance(exc, AuthorityRefusal) and exc.reason == "admission_conflict"
+        if conflict:
+            record.pop("_registration_id", None)
         _drop_unsubmitted(record, confirmed=False)
         if not isinstance(exc, Exception):
             raise
-        logger.exception("Could not register background delegation %s", delegation_id)
+        if not conflict:
+            logger.exception("Could not register background delegation %s", delegation_id)
         return 0, failed
     return live_units, None
 

@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 
@@ -267,6 +268,31 @@ def test_duplicate_unit_cannot_replace_a_running_dispatch(monkeypatch):
         gate.set()
     event = _drain_for(first["delegation_id"])
     assert event is not None and event["summary"] == "original"
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+def test_duplicate_dispatch_after_restart_preserves_the_original(monkeypatch, claimed):
+    unit = "deleg_retained"
+    event = {"delegation_id": unit, "session_key": "original", "dispatched_at": time.time()}
+    ad._persist_dispatch(event)
+    if claimed:
+        ad._persist_completion(event, {"summary": "original"})
+        assert ad.claim_completion_delivery(unit, "recipient")
+    else:
+        token = SimpleNamespace(hex=event["_registration_id"])
+        monkeypatch.setattr(ad, "uuid", SimpleNamespace(uuid4=lambda: token))
+    saved = ad.get_durable_delegation(unit)
+    assert saved is not None and saved["origin_session"] == "original"
+    monkeypatch.setattr(ad, "_get_executor", lambda n: pytest.fail("tried to schedule"))
+    refused = ad.dispatch_async_delegation_batch(
+        delegation_id=unit, goals=["duplicate"], context=None, toolsets=None, role="leaf", model=None,
+        session_key="other", runner=lambda: pytest.fail("ran"),
+    )
+    assert refused["reason"] == "admission_failed" and not ad.active_count()
+    assert ad.get_durable_delegation(unit) == saved
+    if claimed:
+        assert saved["result"] == {"summary": "original"} and saved["delivery_attempts"] == 1
+        assert ad.complete_completion_delivery(unit, "recipient")
 
 
 def test_dispatch_rejected_at_capacity():
