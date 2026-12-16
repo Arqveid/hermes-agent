@@ -287,8 +287,7 @@ def test_retained_exit_without_a_session_store_remains_inspectable(tmp_path, mon
     assert not (tmp_path / 'state.db').exists()
 
 
-@pytest.mark.asyncio
-async def test_retained_exit_reports_admission_of_each_batched_process_after_compression(messaging):
+def _compress_messaging(messaging):
     from persistence.conversation.lineage import CompressionChild
     from persistence.conversation.messages import NewMessage
 
@@ -298,6 +297,13 @@ async def test_retained_exit_reports_admission_of_each_batched_process_after_com
                                          [NewMessage.from_live({'role': 'user', 'content': 'summary'})],
                                          require_compression_lease=False)
     assert runner.session_store.advance_compression_session(messaging.route, root, child) is not None
+    return child
+
+
+@pytest.mark.asyncio
+async def test_retained_exit_reports_admission_of_each_batched_process_after_compression(messaging):
+    db, runner, root = messaging.authority.persistence, messaging.runner, messaging.owner
+    child = _compress_messaging(messaging)
     events = [messaging.event('completion', session_id=process, parent_session_id=child, exit_code=7, output='done')
               for process in ('proc_one', 'proc_two')]
     accepted = await asyncio.gather(*(runner._enqueue_process_completion_notification('done', e) for e in events))
@@ -328,6 +334,25 @@ async def test_retained_exit_matches_only_the_settled_local_process_incarnation(
         assert _poll_retained(dict(event, started_at=2.0))['completion_handoff']['admission'] == 'unknown'
         assert 'completion_handoff' not in _poll_retained(event, notify=False)
     assert len(gateway.rows(primary, sid)) == 1
+
+
+def test_retained_exit_requires_proof_after_compression_during_config_outage(messaging, monkeypatch):
+    from gateway.session_context import scoped_current_session_id
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from terminal_backends.process_registry import ProcessRegistry
+
+    event = messaging.event('completion', exit_code=7)
+    _poll_retained(event)
+    child = _compress_messaging(messaging)
+
+    def unavailable():
+        raise ConfigBackendUnavailable('offline')
+
+    with scoped_current_session_id(child):
+        with monkeypatch.context() as outage:
+            outage.setattr('hermes_cli.config.load_config_readonly', unavailable)
+            assert ProcessRegistry().poll(event['session_id'])['status'] == 'not_found'
+        assert ProcessRegistry().poll(event['session_id'])['exit_code'] == 7
 
 
 def test_retained_exit_survives_config_outage_during_admission_lookup(tmp_path, monkeypatch):
