@@ -36,7 +36,8 @@ from persistence.authority.coordination import (
 )
 from persistence.authority.subagents import SubagentLimits, SubagentRecovery
 
-from ..workers.delegations import _claim_pending_delivery, _dispatch_row
+from ..workers.delegations import _claim_pending_delivery
+from ..workers.delegations import _dispatch_row
 
 logger = logging.getLogger(__name__)
 
