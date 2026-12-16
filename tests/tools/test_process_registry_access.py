@@ -95,6 +95,45 @@ def test_resumed_api_run_keeps_access_after_compression(monkeypatch):
     assert _call(monkeypatch, "poll", "other-conv", "run-3") == pr._not_found("proc_owned1")
 
 
+@pytest.mark.parametrize("by_task", [True, False])
+def test_continuation_lists_its_saved_process_after_restart(monkeypatch, by_task):
+    from gateway.session_context import scoped_current_session_id
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    with open_persistence(profile_scope()) as store:
+        seed_session(store, "root", "cli", end_reason="compression")
+        seed_session(store, "tip", "cli", parent_session_id="root")
+        seed_session(store, "child", "subagent", parent_session_id="root")
+    saved = _session(owner_task_id="root" if by_task else "task-a", session_key="run-1" if by_task else "root")
+    saved.parent_session_id = "root"
+    results.save_completed_result(saved)
+    unrelated = _session()
+    unrelated.id = "proc_other"
+    unrelated.parent_session_id = "root"
+    results.save_completed_result(unrelated)
+    live = ProcessRegistry()
+    live._finished[saved.id] = saved
+    for registry in (live, ProcessRegistry()):
+        monkeypatch.setattr(pr, "process_registry", registry)
+        monkeypatch.setattr(pm, "process_registry", registry)
+        with scoped_current_session_id("tip"):
+            task, key = ("tip", "run-2") if by_task else ("task-b", "tip")
+            assert _call(monkeypatch, "poll", task, key)["status"] == "exited"
+            listed = _call(monkeypatch, "list", task, key)["processes"]
+            assert [p["session_id"] for p in listed] == [saved.id]
+            assert not _call(monkeypatch, "list", "container-a", "run-2")["processes"]
+        with scoped_current_session_id("child"):
+            assert not _call(monkeypatch, "list", "child", "child")["processes"]
+        assert registry.completion_queue.empty()
+    replacement = _session(owner_task_id=saved.owner_task_id, session_key=saved.session_key)
+    replacement.parent_session_id = saved.parent_session_id
+    replacement.started_at = saved.started_at + 1
+    registry._finished[saved.id] = replacement
+    with scoped_current_session_id("tip"):
+        assert not _call(monkeypatch, "list", task, key)["processes"]
+
+
 def test_shared_container_key_is_not_process_owner(reg, monkeypatch):
     """A default-profile container is shared; its key is not a conversation's raw owner."""
     _finished(reg, task_id="default")

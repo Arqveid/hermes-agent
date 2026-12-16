@@ -13,6 +13,7 @@ from hermes_dir_acl import make_user_dir
 
 from hermes_constants import get_hermes_home
 from persistence import STORE_FAILURES
+from gateway.session_context import get_session_env
 from utils import atomic_json_write
 from utils.text import strip_ansi
 
@@ -92,11 +93,24 @@ def _owns_result(owner: str, parent: str | None) -> bool:
         return persistence.lineage.tip(parent) == owner
 
 
+def continued_result(receipt, session, task_id, session_key) -> bool:
+    """Reuse load_completed_results' profile and parent check, not just a process-global id."""
+    if (receipt is None or not session.exited or receipt.started_at != session.started_at
+            or receipt.parent_session_id != session.parent_session_id):
+        return False
+
+    owner = get_session_env("HERMES_SESSION_ID", "")
+    parent = receipt.parent_session_id
+    return bool(owner and (
+        (task_id == owner and session.owner_task_id == receipt.owner_task_id == parent)
+        or (session_key == owner and session.session_key == receipt.session_key == parent)
+    ))
+
+
 def load_completed_results(prefix: str = "") -> dict:
     """Restore read-only snapshots; no process handles, watchers, or queue events."""
     from terminal_backends.process_registry import ProcessSession
 
-    from gateway.session_context import get_session_env
     from terminal_backends.hosted_scope import hosted_scope
 
     owner = get_session_env("HERMES_SESSION_ID", "")
