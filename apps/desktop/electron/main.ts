@@ -194,7 +194,6 @@ import {
   mergeConnectionInput,
   normalizeConnectionInput,
   parseBackendScopeKey,
-  profileMetadataFromApiProfiles,
   reconcileAppliedGlobalConnection,
   registryDialConnectionId,
   registrySourceOwnsPrimaryBackend,
@@ -216,7 +215,8 @@ import {
   upsertConnection
 } from './connection-registry'
 import type { RegistryConnection } from './connection-registry'
-import type { RosterProfileMetadata } from './connection-registry'
+import { profileMetadataFromApiProfiles } from './connection-registry-profile-metadata'
+import type { RosterProfileMetadata } from './connection-registry-profile-metadata'
 import { forgetRemovedGlobalRoute, registerGlobalRoute, removeSavedConnection } from './connection-registry-remove'
 import { buildRemoteBlock } from './connection-remote-block'
 import { liveWindowState, overlayWindowState } from './connection-window-state'
