@@ -21,7 +21,7 @@ from agent.message_metadata import (
     ABSORBED_MESSAGE_UIDS, DB_ROW_SNAPSHOT, MERGED_TURN_PREFIX, MESSAGE_UID, REPAIR_BOOKKEEPING_FIELDS,
     RESTORED_FROM_STORE, TOOL_CALL_UID, TOOL_CALL_UIDS, copy_identity_fields, stamp_message_uid, tool_call_uid_from_history,
 )
-from session_rules.turns import message_uid_or_none, _durable_content, _is_ephemeral_scaffolding
+from session_rules.turns import message_uid_or_none, tool_call_uid_map, _durable_content, _is_ephemeral_scaffolding
 from agent.transcript_repair import sync_flushed_message_markers
 from persistence.conversation.messages import NewMessage, RowDisposition
 from session_rules.turns import _EPHEMERAL_SCAFFOLDING_FLAGS, _IMAGE_PART_TYPES
@@ -358,6 +358,11 @@ def _reserve_tool_batch_uids(agent, rows: list[dict], messages: list[dict]) -> N
     issued = _db_flush_store_uids(agent)
     for row, msg in zip(rows, messages):
         if "_row_id" not in row and DB_ROW_SNAPSHOT not in row:
+            if row["role"] == "assistant" and not row.get(MESSAGE_UID) and row["tool_calls"]:
+                uids = tool_call_uid_map(row.get(TOOL_CALL_UIDS), row["tool_calls"])
+                if uids:
+                    row[TOOL_CALL_UIDS] = uids
+                    msg[TOOL_CALL_UIDS] = dict(uids)
             row[MESSAGE_UID] = stamp_message_uid(msg)
             issued.add(row[MESSAGE_UID])
 

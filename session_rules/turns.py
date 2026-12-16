@@ -1141,6 +1141,16 @@ def record_absorbed_message(
         survivor[ABSORBED_MESSAGE_UIDS] = absorbed
 
 
+def tool_call_uid_map(value: Any, calls: list | tuple = ()) -> dict[str, Any]:
+    existing = value if isinstance(value, dict) else {}
+    uids = {k: v for k, v in existing.items() if isinstance(k, str) and k and (
+        (isinstance(v, str) and v) or (isinstance(v, list) and v and all(isinstance(u, str) and u for u in v)))}
+    for call in calls:
+        if (call_id := coalesce_tool_call_id(call)) and call_id not in uids:
+            uids[call_id] = mint_uid()
+    return uids
+
+
 def merge_tool_call_uids(into: Mapping[str, Any], extra: Mapping[str, Any]) -> dict:
     """Union two ``_tool_call_uids`` maps without losing an occurrence. Folding two assistant turns that
     reuse a provider id (llama.cpp-style constant ids) leaves both calls in ``tool_calls``; the id then maps
