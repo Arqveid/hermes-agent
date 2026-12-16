@@ -42,6 +42,7 @@ class WorkerDelegationLedger:
 
     def dispatch(self, record, siblings=()):
         from agent.subagents.background import _ROUTING_KEYS
+        from persistence import AuthorityRefusal
         from persistence.authority.coordination import DELEGATION_ROUTE_KEYS, DELEGATION_TASK_KEYS
         from persistence.workers.delegations import SHARED_DISPATCH_KEYS
 
@@ -65,7 +66,9 @@ class WorkerDelegationLedger:
                     if sibling['task'].get(key) != payload['task'].get(key):
                         raise WorkerPersistenceError('invalid_params')
                     sibling['task'].pop(key, None)
-        return call_off_event_loop(self.store._apply, 'delegation.dispatch', payload)['value']
+        decision = call_off_event_loop(self.store._apply, 'delegation.dispatch', payload)['value']
+        if decision is not None:
+            raise AuthorityRefusal(decision)
 
     def complete(self, event, result, delivery='pending'):
         return self.store._apply('delegation.complete', {'event': event, 'result': result}

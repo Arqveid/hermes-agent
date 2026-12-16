@@ -100,6 +100,8 @@ def _dispatch(*, worker_pid: int, owner_started_at: Optional[int], probe_refused
         table = _ledger(step)
         for did in units:
             if did in table:
+                if payload.get("refusal_receipt") and probe_refused is None:
+                    return {"value": "admission_conflict"}
                 _owned(table, sid, eid, did)
                 refuse("admission_conflict")
         if probe_refused == "permission_denied":
@@ -222,9 +224,9 @@ class InMemoryWorkerDelegationLedger:
         return self._apply(operation, payload, handler, epoch=epoch, execution_id=execution_id, session_id=session_id,  # type: ignore[attr-defined]
                            generation=generation, sequence=sequence)["value"]
 
-    def dispatch_delegation(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, dispatch: WorkerDelegationDispatch | WorkerDelegationPayload, worker_pid: int, worker_birth: float, owner_started_at: int | None, probe_refused: Literal['permission_denied', 'worker_not_live'] | None = None) -> None:
+    def dispatch_delegation(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, dispatch: WorkerDelegationDispatch | WorkerDelegationPayload, worker_pid: int, worker_birth: float, owner_started_at: int | None, probe_refused: Literal['permission_denied', 'worker_not_live'] | None = None) -> Literal['admission_conflict'] | None:
         handler = _dispatch(worker_pid=worker_pid, owner_started_at=owner_started_at, probe_refused=probe_refused)
-        self._ledger_op("delegation.dispatch", delegation_payload(dispatch), handler, epoch, execution_id, session_id, generation, sequence, worker_pid, worker_birth)
+        return self._ledger_op("delegation.dispatch", delegation_payload(dispatch), handler, epoch, execution_id, session_id, generation, sequence, worker_pid, worker_birth)
 
     def complete_delegation(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, completion: WorkerDelegationCompletion | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> None:
         self._ledger_op("delegation.complete", delegation_payload(completion), _complete, epoch, execution_id, session_id, generation, sequence, worker_pid, worker_birth)

@@ -215,6 +215,8 @@ def _dispatch(holder, conn, session_id, payload, *, execution_id, worker_pid, ow
         raise AuthorityRefusal('permission_denied')
     for did in units:
         if conn.execute('SELECT 1 FROM async_delegations WHERE delegation_id=?', (did,)).fetchone():
+            if payload.get('refusal_receipt') and probe_refused is None:
+                return {'value': 'admission_conflict'}
             _owned(conn, session_id, execution_id, did)
             raise AuthorityRefusal('admission_conflict')
     # The caller probed the verified worker process before the call.

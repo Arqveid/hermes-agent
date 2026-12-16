@@ -34,7 +34,7 @@ def test_lost_ack_reopens_owner_and_replays_same_ledger_receipt(tmp_path, split)
         if lost.pop() if lost else False:
             raise TimeoutError('lost_ack')
         return result
-    store = RuntimeSessionStore(rpc, scope, tmp_path / 'outbox', max_bytes=8192)
+    store = RuntimeSessionStore(rpc, scope, tmp_path / 'outbox', adopted={'dispatch_receipts': True}, max_bytes=8192)
     try:
         record = dict(delegation_id='deleg_owned', goal='inert', dispatched_at=time.time(),
                        parent_session_id='parent', session_key='', origin_ui_session_id='', origin_session_id='')
@@ -52,20 +52,31 @@ def test_lost_ack_reopens_owner_and_replays_same_ledger_receipt(tmp_path, split)
         adopted = db.worker_executions.adopt(epoch=replacement, execution_id='worker', session_id='parent',
                                              generation=0, adoption_secret='private')
         store.adopt(adopted.owner_epoch)
+        with pytest.raises(WorkerPersistenceError, match='unsupported_producer'):
+            store.retry_pending()
+        store.adopt(adopted.owner_epoch, dispatch_receipts=True)
         assert store.retry_pending() == [{'value': None}]
         for row in db.coordination.list_inflight_delegations():
             assert row.task['goals'] == record['goals'] and row.task['context'] == record['context']
+        ledger = WorkerDelegationLedger(store)
+        store.adopt(adopted.owner_epoch)
+        with pytest.raises(WorkerPersistenceError, match='unsupported_producer'):
+            ledger.dispatch(record, [dict(record, delegation_id='other')])
+        store.adopt(adopted.owner_epoch, dispatch_receipts=True)
+        with pytest.raises(AuthorityRefusal, match='admission_conflict'):
+            ledger.dispatch(record, siblings)
+        assert ledger.read('deleg_owned')['state'] == 'running'
         # Transcript operations and ledger operations cannot consume the same sequence twice.
         db.worker_executions.persist_operation(epoch=replacement, execution_id='worker', session_id='parent', generation=0,
-                                               sequence=2, operation='transcript.append', payload={'messages': [{'role': 'user', 'content': 'one'}]})
+                                               sequence=4, operation='transcript.append', payload={'messages': [{'role': 'user', 'content': 'one'}]})
         with pytest.raises(AuthorityRefusal, match='admission_conflict'):
             persist_worker_delegation(handle, epoch=replacement, execution_id='worker', session_id='parent', generation=0,
-                sequence=2, operation='delegation.read', payload={'delegation_id': 'deleg_owned'},
+                sequence=4, operation='delegation.read', payload={'delegation_id': 'deleg_owned'},
                 worker_pid=os.getpid(), worker_birth=scope['birth'])
         with raw_holder(db)._read_ctx() as conn:
             assert {row[0] for row in conn.execute('SELECT delegation_id FROM async_delegations')} == {
                 'deleg_owned', *(item['delegation_id'] for item in siblings)}
-            assert conn.execute('SELECT COUNT(*) FROM worker_receipts').fetchone()[0] == 2
+            assert conn.execute('SELECT COUNT(*) FROM worker_receipts').fetchone()[0] == 4
     finally:
         store.close()
         db.close()

@@ -277,6 +277,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
 
     def __init__(self, rpc, scope, outbox_dir, adopted=None, *, max_bytes=4 * 1024 * 1024):
         self.rpc = rpc
+        self.dispatch_receipts = isinstance(adopted, dict) and adopted.get('dispatch_receipts') is True
         self.scope = dict(scope)
         self.max_bytes = max_bytes
         self.lock = threading.RLock()
@@ -393,6 +394,11 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             self._raise_if_failed()
             if self.journal['pending']:
                 raise WorkerPersistenceError('pending_receipt')
+            if operation == 'delegation.dispatch':
+                if self.dispatch_receipts:
+                    payload = dict(payload, refusal_receipt=True)
+                elif 'siblings' in payload:
+                    raise WorkerRPCRefused('unsupported_producer')
             entry = {'sequence': self.journal['next_sequence'], 'operation': operation, 'payload': payload}
             candidate = json.loads(json.dumps(self.journal))
             candidate['pending'].append(json.loads(json.dumps(entry, allow_nan=False)))
@@ -413,6 +419,9 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             try:
                 while self.journal['pending']:
                     entry = self.journal['pending'][0]
+                    if (entry['operation'] == 'delegation.dispatch' and not self.dispatch_receipts
+                            and ('refusal_receipt' in entry['payload'] or 'siblings' in entry['payload'])):
+                        raise WorkerPersistenceError('unsupported_producer')
                     result = self._send_entry(entry)
                     candidate = dict(self.journal, pending=self.journal['pending'][1:])
                     candidate = self._compression_receipt_journal(candidate, result)
@@ -470,13 +479,14 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         return isinstance(exc, (TimeoutError, ConnectionError, FileNotFoundError, ConnectionClosed,
                                 WorkerOwnerUnavailable))
 
-    def adopt(self, epoch):
+    def adopt(self, epoch, *, dispatch_receipts=False):
         """Install only a separately verified worker.adopt result; never self-adopt."""
         with self.lock:
             candidate = dict(self.journal, scope=dict(self.scope, epoch=epoch))
             self._save(candidate)
             self.scope = candidate['scope']
             self.journal = candidate
+            self.dispatch_receipts = dispatch_receipts is True
             self.failure = None
             self._failure_retryable = False
 
