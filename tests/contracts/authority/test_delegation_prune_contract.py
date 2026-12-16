@@ -1,7 +1,4 @@
-"""Contract cases for ``prune_delegation_ledger`` keeping the units still owed a resume.
-
-A child's failure report needs its unit route even during a continue claim. The pending cap is unchanged.
-"""
+"""Delegation pruning protects routes for claimed children and outstanding reports."""
 
 from __future__ import annotations
 
