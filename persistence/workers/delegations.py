@@ -12,6 +12,8 @@ from __future__ import annotations
 from dataclasses import dataclass, fields, is_dataclass
 from typing import TYPE_CHECKING, Any, Literal, Mapping, Protocol
 
+from ..authority.coordination import DELEGATION_TASK_KEYS
+from ..core.errors import AuthorityRefusal
 from ..core.fences import AuthorityEpoch, ExecutionGeneration
 from ..core.identity import JsonValue, SessionId
 
@@ -27,12 +29,13 @@ __all__ = [
     "WorkerDelegationPayload",
     "WorkerDelegationView",
     "delegation_payload",
+    "dispatch_units",
 ]
 
 
 @dataclass(frozen=True, slots=True)
 class WorkerDelegationDispatch:
-    """A ``delegation.dispatch`` payload: the delegation's id, task document, dispatch time and the four route keys a completion repeats."""
+    """A ``delegation.dispatch`` payload: the delegation's id, task document, dispatch time and the four route keys a completion repeats, plus optional siblings sharing that route and timestamp."""
 
     delegation_id: str
     task: Mapping[str, JsonValue]
@@ -41,6 +44,7 @@ class WorkerDelegationDispatch:
     parent_session_id: str
     origin_ui_session_id: str
     origin_session_id: str
+    siblings: list[Mapping[str, JsonValue]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,14 +80,35 @@ class WorkerDelegationPayload:
 
 
 def delegation_payload(value: Any) -> Any:
-    """The operation payload a verb argument stands for: a :class:`WorkerDelegationPayload`'s payload as sent, a record's fields key for key (a completion's ``pending`` delivery left out, as the worker sends it), a bare ``delegation_id`` as ``{"delegation_id": value}``."""
+    """The operation payload a verb argument stands for: a :class:`WorkerDelegationPayload`'s payload as sent, a record's fields key for key (absent dispatch siblings and a completion's ``pending`` delivery left out, as the worker sends it), a bare ``delegation_id`` as ``{"delegation_id": value}``."""
     if isinstance(value, WorkerDelegationPayload):
         return value.payload
     if isinstance(value, WorkerDelegationCompletion) and value.delivery == "pending":
         return {"event": value.event, "result": value.result}
+    if isinstance(value, WorkerDelegationDispatch) and value.siblings is None:
+        return {field.name: getattr(value, field.name) for field in fields(value) if field.name != "siblings"}
     if is_dataclass(value):
         return {field.name: getattr(value, field.name) for field in fields(value)}
     return {"delegation_id": value}
+
+
+def dispatch_units(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Validate each unit after the receipt fences. Only the enclosing call can supply routing."""
+    siblings = payload.get("siblings", [])
+    if not isinstance(siblings, list):
+        raise AuthorityRefusal("invalid_params")
+    units: dict[str, dict[str, Any]] = {}
+    first = {"delegation_id": payload["delegation_id"], "task": payload["task"]}
+    for unit in (first, *siblings):
+        if not isinstance(unit, dict) or set(unit) != {"delegation_id", "task"}:
+            raise AuthorityRefusal("invalid_params")
+        did, task = unit["delegation_id"], unit["task"]
+        if not isinstance(did, str) or not did or len(did) > 512 or not isinstance(task, dict) or set(task) - DELEGATION_TASK_KEYS:
+            raise AuthorityRefusal("invalid_params")
+        if did in units:
+            raise AuthorityRefusal("admission_conflict")
+        units[did] = task
+    return units
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +130,7 @@ class WorkerDelegationLedger(Protocol):
     """The worker delegation operations; the receipted ones run on the worker's session ``session_id``."""
 
     def dispatch_delegation(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, dispatch: WorkerDelegationDispatch | WorkerDelegationPayload, worker_pid: int, worker_birth: float, owner_started_at: int | None, probe_refused: Literal['permission_denied', 'worker_not_live'] | None = None) -> None:
-        """``delegation.dispatch`` (gateway/session_worker_delegation.py:48-86). The payload: exactly the seven keys, the id text, a finite non-negative ``dispatched_at``, task keys within ``DELEGATION_TASK_KEYS``; a session that is missing or whose source is not in ``DELEGATION_ORIGIN_SOURCES`` is ``unsupported_producer``; route keys other than the session's own are ``permission_denied``; an existing id is checked for ownership then refused ``admission_conflict``; then ``probe_refused`` (the caller's probe of process ``worker_pid`` against ``worker_birth``, run before the call) is raised; then the row is inserted ``running`` with ``owner_pid`` ``worker_pid`` and ``owner_started_at``. An exact replay returns the stored receipt and ignores both probe values."""
+        """``delegation.dispatch`` (gateway/session_worker_delegation.py:48-86). The seven required keys and optional ``siblings`` (a list of id/task pairs) admit the entire call atomically. Every id must be distinct and every task restricted to ``DELEGATION_TASK_KEYS``; ``dispatched_at`` must be finite and non-negative; a session that is missing or whose source is not in ``DELEGATION_ORIGIN_SOURCES`` is ``unsupported_producer``; route keys other than the session's own are ``permission_denied``; an existing id is checked for ownership then refused ``admission_conflict``; then ``probe_refused`` (the caller's probe of process ``worker_pid`` against ``worker_birth``, run before the call) is raised; then the row is inserted ``running`` with ``owner_pid`` ``worker_pid`` and ``owner_started_at``. An exact replay returns the stored receipt and ignores both probe values."""
         ...
 
     def complete_delegation(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, completion: WorkerDelegationCompletion | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> None:

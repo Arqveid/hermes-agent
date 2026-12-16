@@ -552,8 +552,9 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     # ── delegation ledger (agent/subagents/background.py) ──
 
-    def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str, origin_ui_session_id: str, parent_session_id: Optional[SessionId], dispatched_at: float, owner: OwnerStamp, task: JsonValue, origin_session_id: str = '') -> None:
-        """Insert a ``running`` row with ``pending`` delivery, zero attempts, ``updated_at`` now, the owner stamp and the task payload. A retained ID refuses ``admission_conflict`` without changing the original."""
+    def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str, origin_ui_session_id: str, parent_session_id: Optional[SessionId], dispatched_at: float, owner: OwnerStamp, task: JsonValue, origin_session_id: str = '',
+                                   siblings: Sequence[tuple[DelegationId, JsonValue]] = ()) -> None:
+        """Insert the unit and its split siblings (id and task) in one write with the same route, owner and dispatch time. Each starts ``running`` with ``pending`` delivery, zero attempts and ``updated_at`` now. A repeated or retained ID refuses the whole call with ``admission_conflict``."""
         ...
 
     def prune_delegation_ledger(self) -> None:

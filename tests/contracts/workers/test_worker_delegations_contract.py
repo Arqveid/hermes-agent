@@ -186,6 +186,36 @@ def test_dispatch_refuses_foreign_routes_and_existing_ids(backend, scope_a):
     assert (view.origin_session, view.origin_session_id) == ("key-1", str(SESSION))
 
 
+def test_split_dispatch_shares_one_receipt_and_owner(backend, scope_a):
+    worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
+    sibling = {"delegation_id": "second", "task": {"goal": "other"}}
+    split = dispatch_record(siblings=[sibling])
+    with refused("worker_not_live"):
+        worker.dispatch(split, probe="worker_not_live")
+    assert worker.row() is None and worker.row("second") is None
+    worker.dispatch(split, sequence=1)
+    worker.dispatch(split, sequence=1, probe="worker_not_live")
+    with refused("admission_conflict"):
+        worker.dispatch(dispatch_record(), sequence=1)
+    assert worker.owner() == worker.owner("second") == (PID, BIRTH)
+    assert worker.read("second", sequence=2).state == "running"
+    assert {row.delegation_id: row.task["goal"] for row in worker.store.coordination.list_inflight_delegations()} == {
+        DELEGATION: "inert", "second": "other"}
+
+
+def test_split_dispatch_refuses_every_unit_if_last_is_invalid_or_taken(backend, scope_a):
+    worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
+    worker.dispatch()
+    second = {"delegation_id": "second", "task": {"goal": "other"}}
+    for last, reason in [(second, "admission_conflict"), (second | {"delegation_id": DELEGATION}, "admission_conflict"),
+                         (second | {"session_key": "foreign"}, "invalid_params"), (second | {"task": {"unknown": 1}}, "invalid_params")]:
+        with refused(reason):
+            worker.dispatch(dispatch_record("first", siblings=[second, last]), sequence=2)
+        assert worker.row("first") is None and worker.row("second") is None
+    worker.dispatch(dispatch_record("first", siblings=[second]), sequence=2)
+    assert worker.read().state == "running"
+
+
 def test_dispatch_stores_the_callers_process_identity(backend, scope_a):
     worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
     worker.dispatch(dispatch_record("deleg-a"), pid=PID, started=BIRTH)

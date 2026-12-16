@@ -132,6 +132,47 @@ def test_first_unit_admission_failure_refuses_whole_call(harness, detached_only,
     assert [r["task_index"] for r in harness["telemetry"][0]] == [0, 1, 2]
 
 
+def test_last_unit_collision_prevents_the_whole_split_from_running(harness, monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    batch, parent, children, writers = _batch(3)
+    batch.live_deleg_id = "split"
+    background._persist_dispatch({"delegation_id": "split-3", "session_key": "original", "dispatched_at": time.time()})
+    saved = background.get_durable_delegation("split-3")
+    monkeypatch.setattr(background, "_get_executor", lambda n: pytest.fail("submitted a partial call"))
+    result = json.loads(_dispatch_background(batch))
+    assert result["reason"] == ADMISSION_FAILED and not harness["inline"]
+    assert saved is not None and background.get_durable_delegation("split-3") == saved
+    assert all(background.get_durable_delegation(f"split-{i}") is None for i in (1, 2))
+    for child, writer in zip(children, writers):
+        _assert_released(parent, child, writer, harness)
+
+
+def test_failed_first_submit_withdraws_the_whole_split_before_inline(harness, monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    batch, *_ = _batch(3)
+    batch.live_deleg_id = "split"
+    ids = [f"split-{i}" for i in (1, 2, 3)]
+    snapshots = []
+
+    def snapshot():
+        return [did for did in ids if background.get_durable_delegation(did) is not None]
+
+    class Refuse:
+        def submit(self, *args):
+            snapshots.append(snapshot())
+            raise RuntimeError("executor shut down")
+
+    def inline(unit, **kwargs):
+        snapshots.append(snapshot())
+        return {"results": []}
+
+    monkeypatch.setattr(background, "_get_executor", lambda n: Refuse())
+    monkeypatch.setattr(batch_mod, "_execute_and_aggregate", inline)
+    assert "SYNCHRONOUSLY" in json.loads(_dispatch_background(batch))["note"]
+    assert snapshots == [ids, []]
+    assert not background.has_live_for_session(parent_session_id=batch.parent_agent.session_id)
+
+
 def test_capacity_rejection_still_falls_back_inline(harness):
     harness["script"]("scheduler")
     batch, *_ = _batch(1)

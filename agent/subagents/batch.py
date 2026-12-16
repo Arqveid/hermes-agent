@@ -445,30 +445,33 @@ def _units_of(batch: _Batch) -> list[_Batch]:
         members.setdefault(key, []).append((i, t, c))
     return [replace(batch, children=ch, group=(key[1] if key[0] == "g" else None)) for key, ch in members.items()]
 
-def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str], routing: dict) -> dict:
-    """Hand ONE unit to the async registry; the runner joins on that unit's children only."""
-    from agent.subagents.background import dispatch_async_delegation_batch
+def _unit_fields(unit: _Batch, unit_id: Optional[str]) -> dict:
     child_agents = [c for (_, _, c) in unit.children]
 
     def _interrupt():
         for c in child_agents:
             _signal_child_stop(c, "Async delegation cancelled")
 
-    return dispatch_async_delegation_batch(
-        # Call-wide goals: completion formatting indexes them by task_index.
-        goals=[t["goal"] for t in unit.task_list], context=unit.context,
-        toolsets=None,  # metadata for the completion block only; subagents inherit the parent's toolsets
+    return dict(
         # creds["model"] is None when delegation.model is blank (children inherit): report what the child runs on.
-        role=unit.top_role, model=unit.creds["model"] or next(
+        model=unit.creds["model"] or next(
             (getattr(c, "model", None) for c in child_agents if getattr(c, "model", None)), None),
-        runner=lambda: _execute_and_aggregate(unit, honor_parent_interrupt=False),
-        interrupt_fn=_interrupt, delegation_id=unit_id, slot_key=slot_key,
+        interrupt_fn=_interrupt, delegation_id=unit_id,
         task_indexes=[i for (i, _, _) in unit.children] if len(unit.children) < len(unit.task_list) else None,
         # Persist locators before starting workers; live_paths omits failed writers and can be compressed.
         task_transcripts={str(i): str(unit.live_writers[i].path) for i, _, _ in unit.children
                           if i < len(unit.live_writers) and unit.live_writers[i] is not None
                           and unit.live_writers[i].path is not None},
-        progress_fn=lambda: _batch_progress_token(child_agents), **routing,
+        progress_fn=lambda: _batch_progress_token(child_agents),
+    )
+
+
+def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str], routing: dict) -> dict:
+    from agent.subagents.background import dispatch_async_delegation_batch
+    return dispatch_async_delegation_batch(
+        goals=[t["goal"] for t in unit.task_list], context=unit.context, toolsets=None, role=unit.top_role,
+        runner=lambda: _execute_and_aggregate(unit, honor_parent_interrupt=False), slot_key=slot_key,
+        **_unit_fields(unit, unit_id), **routing,
     )
 
 def _restore_parent_cancellation(unit: _Batch) -> None:
@@ -498,9 +501,6 @@ def _dispatch_background(batch: _Batch) -> str:
     )
 
     units = [replace(unit, refused=[]) for unit in _units_of(batch)]
-    dispatched: list[tuple[_Batch, str]] = []
-    inline_results: list[dict] = []
-    slot_key: Optional[str] = None
     for k, unit in enumerate(units):
         # One unit keeps the live-transcript directory's id so the returned delegation_id matches
         # cache/delegation/live/<id>/; several units suffix it (-1, -2, ...) and the call keeps the bare id.
@@ -508,16 +508,40 @@ def _dispatch_background(batch: _Batch) -> str:
         unit.unit_id = unit_id = unit_id or _new_delegation_id()  # fixed before the runner can start
         for _, _, child in unit.children:
             child._delegation_unit_id = unit_id  # its durable record names the ledger row recovery reports on
+
+    if len(units) <= 1:
+        return _submit_units(batch, units, routing)
+    from agent.subagents.background import SplitDispatch
+    from hermes_cli.backend_retirement import retirement
+
+    with retirement.work() as admitted:
+        if not admitted:
+            return _refuse_detached_only(batch, "backend is retiring; reconnect to continue")
+        split = SplitDispatch([_unit_fields(other, other.unit_id) for other in units[1:]])
+        try:
+            return _submit_units(batch, units, routing, split)
+        finally:
+            split.withdraw()
+
+
+def _submit_units(batch: _Batch, units: list[_Batch], routing: dict, split=None) -> str:
+    dispatched: list[tuple[_Batch, str]] = []
+    inline_results: list[dict] = []
+    slot_key = units[0].unit_id if units else None
+    if split is not None:
+        routing = dict(routing, split=split)
+    for k, unit in enumerate(units):
         # The worker can start before admission returns. Detach only this unit:
         # unsubmitted units must still receive parent stops while a fallback runs.
         for _, _, child in unit.children:
-            _detach_child(parent_agent, child)
-        dispatch = _dispatch_unit(unit, unit_id, slot_key, routing)
+            _detach_child(batch.parent_agent, child)
+        dispatch = _dispatch_unit(unit, unit.unit_id, slot_key, routing)
         if dispatch.get("status") == "dispatched":
-            slot_key = slot_key or dispatch["delegation_id"]
             dispatched.append((unit, dispatch["delegation_id"]))
             continue
         _restore_parent_cancellation(unit)
+        if split is not None and not dispatched:
+            split.withdraw()
         if dispatch.get("reason") == ADMISSION_FAILED:
             _refuse_unlaunched(batch, units[k:], completed=not dispatched)
             if not dispatched:
