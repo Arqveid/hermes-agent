@@ -13,6 +13,7 @@ import time
 from hermes_dir_acl import make_user_dir
 
 from hermes_constants import get_hermes_home
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from persistence import STORE_FAILURES
 from utils import atomic_json_write
 from utils.text import strip_ansi
@@ -51,13 +52,13 @@ def completion_handoff(session) -> dict:
             lineage = db.lineage.lineage(session.parent_session_id)
             if not lineage:
                 return result
-            owner = lineage[0]
+            owner = db.bindings.lineage_owner(lineage[0])
             row = db.admissions.find(session_id=owner, principal_id=principal, request_id=encoded)
             # Only the first member of a batch has its identity as the request id.
             rows = [row] if row else db.admissions.match(session_id=owner, principal_id=principal)
             if any(admits_identity(item.payload, encoded) for item in rows):
                 result["admission"] = "recorded"
-    except (OSError, ValueError, TypeError, *STORE_FAILURES):
+    except (ConfigBackendUnavailable, OSError, ValueError, TypeError, *STORE_FAILURES):
         logger.debug("Could not inspect completion admission for %s", session.id, exc_info=True)
     return result
 
