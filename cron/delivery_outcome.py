@@ -17,6 +17,8 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
+from cron.delivery_queue import unknown_deliveries
+
 logger = logging.getLogger(__name__)
 
 # Queue terminal status -> ledger delivery_outcome. ``unknown`` (owner died mid-send, never
@@ -225,8 +227,19 @@ _UNDELIVERED_NOTES = {
     "not_configured": ("That output was not delivered anywhere (the job had no delivery target). "
                        "The user has not seen it."),
     "queued": "Delivery of that output was never confirmed; the user may not have seen it.",
+    "unknown": ("Delivery of that output is unknown. It may already have reached the user. "
+                "Do not resend it solely because confirmation is missing."),
 }
 _SILENT_OUTCOMES = (None, "suppressed", "suppressed_acked")
+
+
+def reported_outcomes(rows: list[dict]) -> dict[str, Optional[str]]:
+    """A fenced send counts as a failure for alerts, not proof the platform refused it."""
+    outcomes = {row["id"]: row.get("delivery_outcome") for row in rows}
+    candidates = [key for key, value in outcomes.items() if value in ("failed", "queued")]
+    for key in unknown_deliveries(candidates):
+        outcomes[key] = "unknown"
+    return outcomes
 
 
 def _last_message_outcome(job_id: str) -> Optional[str]:
@@ -240,7 +253,7 @@ def _last_message_outcome(job_id: str) -> Optional[str]:
         rows = list_executions(job_id=job_id, limit=500, before_claimed_at=cursor)
         for row in rows:
             if row.get("delivery_outcome") not in _SILENT_OUTCOMES:
-                return row.get("delivery_outcome")
+                return reported_outcomes([row])[row["id"]]
         if len(rows) < 500:
             return None
         cursor = rows[-1]["claimed_at"]

@@ -15,15 +15,17 @@ import os
 import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
 from agent.deadline import poll_until
 from agent.redact import redact_sensitive_text
 from cron.executions import _owner_is_live, _process_start_time
+from hermes_cli.sqlite_safe_read import connect_tracked
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
+from sqlite_support import read_only_db_uri
 
 logger = logging.getLogger(__name__)
 
@@ -201,6 +203,33 @@ def enqueue(
             "SELECT * FROM deliveries WHERE execution_id=?", (str(execution_id),)
         ).fetchone()
     return dict(row)
+
+
+def unknown_deliveries(execution_ids: list[str]) -> set[str]:
+    """Read one execution page without opening a writer or racing retention between tables."""
+    if not execution_ids:
+        return set()
+    path = queue_path()
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return set()  # Inline-only homes have no queue.
+    except OSError:
+        return set(execution_ids)
+    keys = ",".join(f"?{i}" for i in range(1, len(execution_ids) + 1))
+    try:
+        with closing(connect_tracked(read_only_db_uri(path), tracking_path=path, uri=True, timeout=0.1)) as conn:
+            rows = conn.execute(
+                f"""SELECT execution_id FROM deliveries
+                    WHERE execution_id IN ({keys}) AND status='unknown'
+                    UNION ALL SELECT execution_id FROM delivery_tombstones
+                    WHERE execution_id IN ({keys}) AND terminal_status='unknown'""",
+                execution_ids,
+            )
+            return {row[0] for row in rows}
+    except (OSError, sqlite3.Error):
+        logger.debug("Could not verify cron delivery outcomes", exc_info=True)
+        return set(execution_ids)
 
 
 def get_status(execution_id: str) -> Optional[dict]:
