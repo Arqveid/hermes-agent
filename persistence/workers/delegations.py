@@ -9,10 +9,12 @@ Ownership, the first step of every verb but ``dispatch_delegation``: ``delegatio
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, fields, is_dataclass
 from typing import TYPE_CHECKING, Any, Literal, Mapping, Protocol
 
-from ..authority.coordination import DELEGATION_ROUTE_KEYS, DELEGATION_TASK_KEYS
+from .vocabulary import RECEIPT_PAYLOAD_MAX_BYTES
+from ..authority.coordination import DELEGATION_MAX_DURABLE_PENDING, DELEGATION_ROUTE_KEYS, DELEGATION_TASK_KEYS
 from ..core.errors import AuthorityRefusal
 from ..core.fences import AuthorityEpoch, ExecutionGeneration
 from ..core.identity import JsonValue, SessionId
@@ -35,11 +37,12 @@ __all__ = [
 
 
 SHARED_DISPATCH_KEYS = frozenset({"goals", "context"})
+_OPTIONAL_DISPATCH_KEYS = frozenset({"siblings", "refusal_receipt"})
 
 
 @dataclass(frozen=True, slots=True)
 class WorkerDelegationDispatch:
-    """A ``delegation.dispatch`` payload: the delegation's id, task document, dispatch time and the four route keys a completion repeats, plus optional siblings sharing that route and timestamp. Sibling tasks inherit the first task's ``goals`` and ``context`` when omitted."""
+    """A ``delegation.dispatch`` payload: the delegation's id, task document, dispatch time and the four route keys a completion repeats, plus optional siblings sharing that route and timestamp. Split units use nonempty, disjoint indexes into the first task's ``goals``. Siblings inherit ``goals`` and ``context``; the extra copies together must fit one receipt payload. One call cannot exceed the durable pending limit."""
 
     delegation_id: str
     task: Mapping[str, JsonValue]
@@ -93,21 +96,38 @@ def delegation_payload(value: Any) -> Any:
     if is_dataclass(value):
         payload = {field.name: getattr(value, field.name) for field in fields(value)}
         if isinstance(value, WorkerDelegationDispatch):
-            for key in ("siblings", "refusal_receipt"):
+            for key in _OPTIONAL_DISPATCH_KEYS:
                 if payload[key] is None:
                     del payload[key]
         return payload
     return {"delegation_id": value}
 
 
+def _validate_split(units: dict[str, dict[str, Any]], shared: dict[str, Any]) -> None:
+    goals = shared.get("goals")
+    if not isinstance(goals, list) or len(units) > len(goals):
+        raise AuthorityRefusal("invalid_params")
+    seen: set[int] = set()
+    for task in units.values():
+        indexes = task.get("task_indexes")
+        if not isinstance(indexes, list) or not indexes:
+            raise AuthorityRefusal("invalid_params")
+        for index in indexes:
+            if type(index) is not int or not 0 <= index < len(goals) or index in seen:
+                raise AuthorityRefusal("invalid_params")
+            seen.add(index)
+    if (len(units) - 1) * len(json.dumps(shared)) > RECEIPT_PAYLOAD_MAX_BYTES:
+        raise AuthorityRefusal("invalid_params")
+
+
 def dispatch_units(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     required = {"delegation_id", "task", "dispatched_at", *DELEGATION_ROUTE_KEYS}
-    if not isinstance(payload, dict) or set(payload) - {"siblings", "refusal_receipt"} != required:
+    if not isinstance(payload, dict) or set(payload) - _OPTIONAL_DISPATCH_KEYS != required:
         raise AuthorityRefusal("invalid_params")
     if payload.get("refusal_receipt", True) is not True:
         raise AuthorityRefusal("invalid_params")
     siblings = payload.get("siblings", [])
-    if not isinstance(siblings, list):
+    if not isinstance(siblings, list) or len(siblings) >= DELEGATION_MAX_DURABLE_PENDING:
         raise AuthorityRefusal("invalid_params")
     units: dict[str, dict[str, Any]] = {}
     first = {"delegation_id": payload["delegation_id"], "task": payload["task"]}
@@ -122,7 +142,11 @@ def dispatch_units(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
             raise AuthorityRefusal("admission_conflict")
         if unit is first:
             shared = {key: task[key] for key in SHARED_DISPATCH_KEYS if key in task}
+        elif SHARED_DISPATCH_KEYS.intersection(task):
+            raise AuthorityRefusal("invalid_params")
         units[did] = shared | task
+    if siblings:
+        _validate_split(units, shared)
     return units
 
 
@@ -145,7 +169,7 @@ class WorkerDelegationLedger(Protocol):
     """The worker delegation operations; the receipted ones run on the worker's session ``session_id``."""
 
     def dispatch_delegation(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, dispatch: WorkerDelegationDispatch | WorkerDelegationPayload, worker_pid: int, worker_birth: float, owner_started_at: int | None, probe_refused: Literal['permission_denied', 'worker_not_live'] | None = None) -> Literal['admission_conflict'] | None:
-        """``delegation.dispatch`` (gateway/session_worker_delegation.py:48-86). The seven required keys and optional ``siblings`` (a list of id/task pairs) admit the entire call atomically. Every id must be distinct and every task restricted to ``DELEGATION_TASK_KEYS``; ``dispatched_at`` must be finite and non-negative; a session that is missing or whose source is not in ``DELEGATION_ORIGIN_SOURCES`` is ``unsupported_producer``; route keys other than the session's own are ``permission_denied``; a live worker sending ``refusal_receipt=True`` receives a recorded ``admission_conflict`` for any occupied id without reading its owner; otherwise an existing id is checked for ownership then refused ``admission_conflict``; then ``probe_refused`` (the caller's probe of process ``worker_pid`` against ``worker_birth``, run before the call) is raised; then the row is inserted ``running`` with ``owner_pid`` ``worker_pid`` and ``owner_started_at``. An exact replay returns the stored receipt and ignores both probe values."""
+        """``delegation.dispatch``. The seven required keys and optional ``siblings`` (a list of id/task pairs) admit the entire call atomically. Every id must be distinct and every task restricted to ``DELEGATION_TASK_KEYS``; ``dispatched_at`` must be finite and non-negative; a session that is missing or whose source is not in ``DELEGATION_ORIGIN_SOURCES`` is ``unsupported_producer``; route keys other than the session's own are ``permission_denied``; a live worker sending ``refusal_receipt=True`` receives a recorded ``admission_conflict`` for any occupied id without reading its owner; otherwise an existing id is checked for ownership then refused ``admission_conflict``; then ``probe_refused`` (the caller's probe of process ``worker_pid`` against ``worker_birth``, run before the call) is raised; then all rows are inserted ``running`` with ``owner_pid`` ``worker_pid`` and ``owner_started_at``. An exact replay returns the stored receipt and ignores both probe values."""
         ...
 
     def complete_delegation(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, completion: WorkerDelegationCompletion | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> None:

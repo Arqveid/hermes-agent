@@ -185,23 +185,24 @@ def test_rejected_background_child_stops_with_parent(
         partial_executor = PartiallyRejectingExecutor()
         monkeypatch.setattr(async_delegation, "_get_executor", lambda _n: partial_executor)
 
-    dispatch = async_delegation.dispatch_async_delegation_batch
+    boundary = "_submit_dispatch" if background_child is not None else "dispatch_async_delegation_batch"
+    dispatch = getattr(async_delegation, boundary)
     admissions = 0
     accepted_ids = []
 
-    def pause_admission(**kwargs):
+    def pause_admission(*args, **kwargs):
         nonlocal admissions
         admissions += 1
         rejected_admission = 2 if background_child is not None else 1
         if admissions == rejected_admission:
             admission_started.set()
             assert continue_admission.wait(5)
-        result = dispatch(**kwargs)
+        result = dispatch(*args, **kwargs)
         if result.get("status") == "dispatched":
             accepted_ids.append(result["delegation_id"])
         return result
 
-    monkeypatch.setattr(async_delegation, "dispatch_async_delegation_batch", pause_admission)
+    monkeypatch.setattr(async_delegation, boundary, pause_admission)
 
     def run_dispatch():
         try:
@@ -221,6 +222,9 @@ def test_rejected_background_child_stops_with_parent(
             request_stop(stop_message)
         continue_admission.set()
         assert child.started.wait(5)
+        assert not getattr(child, "_delegation_unit_id", None)
+        if background_child is not None:
+            assert getattr(background_child, "_delegation_unit_id", None) == accepted_ids[0]
         if stop_timing == "running":
             request_stop(stop_message)
 

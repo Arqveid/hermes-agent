@@ -14,7 +14,9 @@ from tests.gateway.fixtures.storage_handles import close_storage_handles, storag
 
 
 @pytest.mark.parametrize('split', [False, True])
-def test_lost_ack_reopens_owner_and_replays_same_ledger_receipt(tmp_path, split):
+@pytest.mark.parametrize('rejected', [False, True])
+def test_lost_ack_reopens_owner_and_replays_same_ledger_receipt(tmp_path, split, rejected):
+    from persistence.authority.coordination import OwnerStamp
     from agent.runtime_session_store import WorkerPersistenceError
     from agent.subagents.worker_ledger import WorkerDelegationLedger
     from gateway.session_worker_delegation import persist_worker_delegation
@@ -37,11 +39,21 @@ def test_lost_ack_reopens_owner_and_replays_same_ledger_receipt(tmp_path, split)
     store = RuntimeSessionStore(rpc, scope, tmp_path / 'outbox', adopted={'dispatch_receipts': True}, max_bytes=8192)
     try:
         record = dict(delegation_id='deleg_owned', goal='inert', dispatched_at=time.time(),
-                       parent_session_id='parent', session_key='', origin_ui_session_id='', origin_session_id='')
-        record.update(context='共' * 800, goals=['inert', 'second'])
-        siblings = [dict(record, delegation_id='deleg_second', goal='second')] if split else []
+                      parent_session_id='parent', session_key='', origin_ui_session_id='', origin_session_id='',
+                      context='共' * 800, goals=['inert', 'second'], task_indexes=[0] if split else [0, 1])
+        siblings = []
+        if split:
+            with pytest.raises(AuthorityRefusal, match='invalid_params'):
+                WorkerDelegationLedger(store).dispatch(record, [dict(record, delegation_id='overlap')])
+            siblings = [dict(record, delegation_id='deleg_second', goal='second', task_indexes=[1])]
         with pytest.raises(WorkerPersistenceError, match='outbox_full'):
             WorkerDelegationLedger(store).dispatch(dict(record, goal='x' * 8192), siblings)
+        occupied = 'deleg_second' if split else 'deleg_owned'
+        if rejected:
+            db.coordination.record_delegation_dispatch(
+                delegation_id=occupied, origin_session='', origin_ui_session_id='', parent_session_id='parent',
+                dispatched_at=time.time(), owner=OwnerStamp(pid=os.getpid(), started_at=None),
+                task={'goal': 'original', 'registration_id': 'original'})
         with pytest.raises(TimeoutError, match='lost_ack'):
             WorkerDelegationLedger(store).dispatch(record, siblings)
         db.close()
@@ -55,13 +67,22 @@ def test_lost_ack_reopens_owner_and_replays_same_ledger_receipt(tmp_path, split)
         with pytest.raises(WorkerPersistenceError, match='unsupported_producer'):
             store.retry_pending()
         store.adopt(adopted.owner_epoch, dispatch_receipts=True)
+        if rejected:
+            db.coordination.delete_unscheduled_delegation(delegation_id=occupied, registration_id='original')
+            assert not db.coordination.list_inflight_delegations()
+            assert store.retry_pending() == [{'value': 'admission_conflict'}]
+            assert not db.coordination.list_inflight_delegations()
+            ledger = WorkerDelegationLedger(store)
+            ledger.dispatch(record, siblings)
+            assert ledger.read(occupied)['state'] == 'running'
+            return
         assert store.retry_pending() == [{'value': None}]
         for row in db.coordination.list_inflight_delegations():
             assert row.task['goals'] == record['goals'] and row.task['context'] == record['context']
         ledger = WorkerDelegationLedger(store)
         store.adopt(adopted.owner_epoch)
         with pytest.raises(WorkerPersistenceError, match='unsupported_producer'):
-            ledger.dispatch(record, [dict(record, delegation_id='other')])
+            ledger.dispatch(dict(record, task_indexes=[0]), [dict(record, delegation_id='other', task_indexes=[1])])
         store.adopt(adopted.owner_epoch, dispatch_receipts=True)
         with pytest.raises(AuthorityRefusal, match='admission_conflict'):
             ledger.dispatch(record, siblings)

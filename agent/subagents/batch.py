@@ -467,11 +467,17 @@ def _unit_fields(unit: _Batch, unit_id: Optional[str]) -> dict:
     )
 
 
+def _run_registered_unit(unit: _Batch) -> dict:
+    for _, _, child in unit.children:
+        child._delegation_unit_id = unit.unit_id
+    return _execute_and_aggregate(unit, honor_parent_interrupt=False)
+
+
 def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str], routing: dict) -> dict:
     from agent.subagents.background import dispatch_async_delegation_batch
     return dispatch_async_delegation_batch(
         goals=[t["goal"] for t in unit.task_list], context=unit.context, toolsets=None, role=unit.top_role,
-        runner=lambda: _execute_and_aggregate(unit, honor_parent_interrupt=False), slot_key=slot_key,
+        runner=partial(_run_registered_unit, unit), slot_key=slot_key,
         **_unit_fields(unit, unit_id), **routing,
     )
 
@@ -506,60 +512,48 @@ def _dispatch_background(batch: _Batch) -> str:
         # One unit keeps the live-transcript directory's id so the returned delegation_id matches
         # cache/delegation/live/<id>/; several units suffix it (-1, -2, ...) and the call keeps the bare id.
         unit_id = batch.live_deleg_id if len(units) == 1 else (f"{batch.live_deleg_id}-{k + 1}" if batch.live_deleg_id else None)
-        unit.unit_id = unit_id = unit_id or _new_delegation_id()  # fixed before the runner can start
-        for _, _, child in unit.children:
-            child._delegation_unit_id = unit_id  # its durable record names the ledger row recovery reports on
+        unit.unit_id = unit_id or _new_delegation_id()
 
-    if len(units) <= 1:
-        return _submit_units(batch, units, routing)
-    from agent.subagents.background import SplitDispatch
-    from hermes_cli.backend_retirement import retirement
+    if len(units) == 1:
+        result = _submit_units(batch, units, lambda unit: _dispatch_unit(unit, unit.unit_id, unit.unit_id, routing))
+    else:
+        from agent.subagents.background import registered_batch
+        with registered_batch([_unit_fields(unit, unit.unit_id) for unit in units],
+                              goals=[task["goal"] for task in batch.task_list], context=batch.context,
+                              role=batch.top_role, **routing) as (submit, refusal):
+            result = refusal or _submit_units(batch, units, lambda unit: submit(unit.unit_id, partial(_run_registered_unit, unit)))
+    if result.get("status") == "dispatched":
+        return json.dumps(result, ensure_ascii=False)
+    if result.get("reason") == ADMISSION_FAILED:
+        from tools.registry import tool_error
+        _refuse_unlaunched(batch, units, completed=True)
+        return tool_error(ADMISSION_ERROR, status="rejected", reason=ADMISSION_FAILED,
+                          **({} if batch.detached_only else {"refused": batch.refused}))
+    retiring = result.get("reason") == "retiring"
+    if batch.detached_only:
+        error = result.get("error", "rejected")
+        return _refuse_detached_only(batch, error if retiring else f"the background pool is at capacity ({error})")
+    return _run_sync_with_note(batch, "retiring" if retiring else "at_capacity")
 
-    with retirement.work() as admitted:
-        if not admitted:
-            if batch.detached_only:
-                return _refuse_detached_only(batch, "backend is retiring; reconnect to continue")
-            return _run_sync_with_note(batch, "retiring")
-        split = SplitDispatch([_unit_fields(other, other.unit_id) for other in units[1:]])
-        try:
-            return _submit_units(batch, units, routing, split)
-        finally:
-            split.withdraw()
 
-
-def _submit_units(batch: _Batch, units: list[_Batch], routing: dict, split=None) -> str:
+def _submit_units(batch: _Batch, units: list[_Batch], submit) -> dict:
     dispatched: list[tuple[_Batch, str]] = []
     inline_results: list[dict] = []
-    slot_key = units[0].unit_id if units else None
-    if split is not None:
-        routing = dict(routing, split=split)
     for k, unit in enumerate(units):
         # The worker can start before admission returns. Detach only this unit:
         # unsubmitted units must still receive parent stops while a fallback runs.
         for _, _, child in unit.children:
             _detach_child(batch.parent_agent, child)
-        dispatch = _dispatch_unit(unit, unit.unit_id, slot_key, routing)
+        dispatch = submit(unit)
         if dispatch.get("status") == "dispatched":
             dispatched.append((unit, dispatch["delegation_id"]))
             continue
         _restore_parent_cancellation(unit)
-        if split is not None and not dispatched:
-            split.withdraw()
-        if dispatch.get("reason") == ADMISSION_FAILED:
-            _refuse_unlaunched(batch, units[k:], completed=not dispatched)
-            if not dispatched:
-                from tools.registry import tool_error
-                return tool_error(ADMISSION_ERROR, status="rejected", reason=ADMISSION_FAILED,
-                                  **({} if batch.detached_only else {"refused": batch.refused}))
-            break
-        if not dispatched and batch.detached_only:
-            return _refuse_detached_only(batch, f"the background pool is at capacity ({dispatch.get('error', 'rejected')})")
         if not dispatched:
-            logger.info(
-                "delegate_task: async pool at capacity (%s); running the whole batch synchronously instead.",
-                dispatch.get("error", "rejected"),
-            )
-            return _run_sync_with_note(batch, "at_capacity")
+            return dispatch
+        if dispatch.get("reason") == ADMISSION_FAILED:
+            _refuse_unlaunched(batch, units[k:], completed=False)
+            break
         # Later units of an admitted call share its slot and cannot be capacity-rejected; a scheduler failure runs
         # the unit inline so no task is silently dropped.
         logger.warning("delegate_task: unit %d/%d not accepted (%s); running it inline.", k + 1, len(units), dispatch.get("error"))
@@ -567,7 +561,7 @@ def _submit_units(batch: _Batch, units: list[_Batch], routing: dict, split=None)
     payload = _dispatched_payload(batch, dispatched)
     if inline_results:
         payload["inline_results"] = inline_results
-    return json.dumps(payload, ensure_ascii=False)
+    return payload
 
 def _settle_refused_transcripts(refused: list[dict[str, Any]], live_deleg_id: Optional[str], live_writers: list,
                                 live_home: Any, *, completed: bool = False) -> None:

@@ -130,7 +130,7 @@ def test_exact_duplicates_replay_and_a_changed_record_conflicts(backend, scope_a
 def test_refused_split_replays_after_the_occupied_id_is_freed(backend, scope_a):
     worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
     worker.dispatch()
-    split = dispatch_record("new", siblings=[{"delegation_id": DELEGATION, "task": {}}], refusal_receipt=True)
+    split = split_record({"delegation_id": DELEGATION, "task": {"task_indexes": [1]}}, first="new", refusal_receipt=True)
     with refused("admission_conflict"):
         worker.dispatch(split, probe="worker_not_live")
     assert worker.dispatch(split, sequence=2) == "admission_conflict"
@@ -201,10 +201,15 @@ def test_dispatch_refuses_foreign_routes_and_existing_ids(backend, scope_a):
     assert (view.origin_session, view.origin_session_id) == ("key-1", str(SESSION))
 
 
+def split_record(*siblings, first=DELEGATION, **overrides):
+    task = {"goal": "inert", "goals": ["inert", "other", "last"], "task_indexes": [0]}
+    return dispatch_record(first, task=task, siblings=list(siblings), **overrides)
+
+
 def test_split_dispatch_shares_one_receipt_and_owner(backend, scope_a):
     worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
-    sibling = {"delegation_id": "second", "task": {"goal": "other"}}
-    split = dispatch_record(siblings=[sibling])
+    sibling = {"delegation_id": "second", "task": {"goal": "other", "task_indexes": [1, 2]}}
+    split = split_record(sibling)
     with refused("worker_not_live"):
         worker.dispatch(split, probe="worker_not_live")
     assert worker.row() is None and worker.row("second") is None
@@ -221,14 +226,30 @@ def test_split_dispatch_shares_one_receipt_and_owner(backend, scope_a):
 def test_split_dispatch_refuses_every_unit_if_last_is_invalid_or_taken(backend, scope_a):
     worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
     worker.dispatch()
-    second = {"delegation_id": "second", "task": {"goal": "other"}}
-    for last, reason in [(second, "admission_conflict"), (second | {"delegation_id": DELEGATION}, "admission_conflict"),
-                         (second | {"session_key": "foreign"}, "invalid_params"), (second | {"task": {"unknown": 1}}, "invalid_params")]:
+    second = {"delegation_id": "second", "task": {"goal": "other", "task_indexes": [1]}}
+    taken = {"delegation_id": DELEGATION, "task": {"task_indexes": [2]}}
+    for last, reason in [(second, "admission_conflict"), (taken, "admission_conflict"),
+                         (taken | {"session_key": "foreign"}, "invalid_params"), (taken | {"task": {"unknown": 1}}, "invalid_params")]:
         with refused(reason):
-            worker.dispatch(dispatch_record("first", siblings=[second, last]), sequence=2)
+            worker.dispatch(split_record(second, last, first="first"), sequence=2)
         assert worker.row("first") is None and worker.row("second") is None
-    worker.dispatch(dispatch_record("first", siblings=[second]), sequence=2)
+    worker.dispatch(split_record(second, first="first"), sequence=2)
     assert worker.read().state == "running"
+
+
+def test_split_rejects_unbounded_or_overlapping_work(backend, scope_a):
+    from persistence.workers.vocabulary import RECEIPT_PAYLOAD_MAX_BYTES
+
+    worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
+    for indexes in (None, [], [0], [1, 1], [True], [-1], [3]):
+        with refused("invalid_params"):
+            worker.dispatch(split_record({"delegation_id": "second", "task": {"task_indexes": indexes}}), sequence=1)
+    siblings = [{"delegation_id": str(i), "task": {"task_indexes": [i]}} for i in (1, 2)]
+    large = {"context": "x" * (RECEIPT_PAYLOAD_MAX_BYTES // 2), "goals": ["a", "b", "c"], "task_indexes": [0]}
+    with refused("invalid_params"):
+        worker.dispatch(dispatch_record(task=large, siblings=siblings), sequence=1)
+    assert not worker.store.coordination.list_inflight_delegations()
+    worker.dispatch(split_record(*siblings), sequence=1)
 
 
 def test_dispatch_stores_the_callers_process_identity(backend, scope_a):

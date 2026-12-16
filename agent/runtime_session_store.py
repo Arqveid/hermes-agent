@@ -389,16 +389,19 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             raise WorkerPersistenceError(self.failure)
         self.retry_pending()
 
+    def _unsupported_dispatch(self, operation, payload):
+        return (operation == 'delegation.dispatch' and not self.dispatch_receipts
+                and ('refusal_receipt' in payload or 'siblings' in payload))
+
     def _apply(self, operation, payload):
         with self.lock:
             self._raise_if_failed()
             if self.journal['pending']:
                 raise WorkerPersistenceError('pending_receipt')
-            if operation == 'delegation.dispatch':
-                if self.dispatch_receipts:
-                    payload = dict(payload, refusal_receipt=True)
-                elif 'siblings' in payload:
-                    raise WorkerRPCRefused('unsupported_producer')
+            if operation == 'delegation.dispatch' and self.dispatch_receipts:
+                payload = dict(payload, refusal_receipt=True)
+            if self._unsupported_dispatch(operation, payload):
+                raise WorkerRPCRefused('unsupported_producer')
             entry = {'sequence': self.journal['next_sequence'], 'operation': operation, 'payload': payload}
             candidate = json.loads(json.dumps(self.journal))
             candidate['pending'].append(json.loads(json.dumps(entry, allow_nan=False)))
@@ -419,8 +422,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             try:
                 while self.journal['pending']:
                     entry = self.journal['pending'][0]
-                    if (entry['operation'] == 'delegation.dispatch' and not self.dispatch_receipts
-                            and ('refusal_receipt' in entry['payload'] or 'siblings' in entry['payload'])):
+                    if self._unsupported_dispatch(entry['operation'], entry['payload']):
                         raise WorkerPersistenceError('unsupported_producer')
                     result = self._send_entry(entry)
                     candidate = dict(self.journal, pending=self.journal['pending'][1:])
