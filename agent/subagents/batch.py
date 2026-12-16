@@ -131,10 +131,10 @@ def _waiting_on_resume(entry: dict[str, Any]) -> bool:
     return waiting_on_resume(entry)
 
 
-def _release_unstarted_child(batch: _Batch, child: Any) -> None:
+def _release_unstarted_child(batch: _Batch, child: Any, *, admission_failed: bool = False) -> None:
     """Teardown for a child whose run never started (``_run_single_child``'s finally never runs for it)."""
     from agent.subagents.resumable import release_unstarted
-    release_unstarted(child)
+    release_unstarted(child, admission_failed=admission_failed)
     _detach_child(batch.parent_agent, child)
     _close_child(child, "Failed to close a subagent that never started")
 
@@ -582,7 +582,7 @@ def _refuse_unlaunched(batch: _Batch, units: list[_Batch], *, completed: bool) -
             entry.pop("_child_role", None)
             entry["reason"] = ADMISSION_FAILED
             entries.append(entry)
-            _release_unstarted_child(batch, child)
+            _release_unstarted_child(batch, child, admission_failed=True)
     _settle_refused_transcripts(entries, batch.live_deleg_id, batch.live_writers, batch.live_home, completed=completed)
     finish_delegation_unit(batch.task_list, entries, background=True)
     batch.refused = sorted([*batch.refused, *entries], key=lambda r: r["task_index"])
