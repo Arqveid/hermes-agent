@@ -78,6 +78,14 @@ class TestSessionStatePersistence(unittest.TestCase):
         self.assertEqual(second["kernel"]["reused"], True)
         self.assertEqual(second["kernel"]["execution_count"], 2)
 
+    def test_reset_discards_state(self):
+        with _kernel_config():
+            _run("x = 41")
+            second = _run("print(x + 1)", reset=True)
+        self.assertEqual(second["status"], "error", second)
+        self.assertIn("NameError", second.get("error", ""))
+        self.assertEqual(second["kernel"]["state_reset"], True)
+
     def test_entry_cwd_is_before_cell_code(self):
         with tempfile.TemporaryDirectory() as dest, _kernel_config(mode="project"):
             first = _run(f"import os; print(os.getcwd()); os.chdir({dest!r})")
@@ -86,13 +94,16 @@ class TestSessionStatePersistence(unittest.TestCase):
             self.assertEqual(second["kernel"]["entry_cwd"], str(Path(dest).resolve()))
             shutdown_all_kernels()
 
-    def test_reset_discards_state(self):
-        with _kernel_config():
-            _run("x = 41")
-            second = _run("print(x + 1)", reset=True)
-        self.assertEqual(second["status"], "error", second)
-        self.assertIn("NameError", second.get("error", ""))
-        self.assertEqual(second["kernel"]["state_reset"], True)
+    def test_entry_cwd_omits_secret_even_when_redaction_disabled(self):
+        with tempfile.TemporaryDirectory() as parent, _kernel_config(mode="project"):
+            dest = Path(parent) / "API_KEY=opaque456789abcd" / "repo"
+            dest.mkdir(parents=True)
+            with patch("agent.redact._REDACT_ENABLED", False):
+                first = _run(f"import os; os.chdir({str(dest)!r})")
+                self.assertEqual(first["status"], "success", first)
+                second = _run("pass")
+                shutdown_all_kernels()
+                self.assertNotIn("entry_cwd", second["kernel"])
 
     def test_exception_keeps_the_kernel_alive(self):
         with _kernel_config():
