@@ -6,6 +6,8 @@ execution with no viewer attached, the executor writes the note (no model call) 
 admission. Busy sessions, queue order, owner restarts and lost acknowledgements are the admission
 contract's, not a retry budget's.
 """
+import asyncio
+
 import pytest
 
 from tests.gateway.test_completion_admission import pending
@@ -176,6 +178,39 @@ async def _restart(tmp_path, monkeypatch, old):
 
 def _delegation_note(authority, target, name):
     return [m for m in transcript_rows(authority.persistence, target) if name in str(m.get('content'))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('retry_first', [True, False])
+async def test_closed_process_batch_replays_only_the_new_result(tmp_path, monkeypatch, retry_first):
+    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
+    try:
+        target = _target(runner, authority, ref)
+        retry = _process_event(authority, ref, target, 'proc_alpha')
+        fresh = _process_event(authority, ref, target, 'proc_bravo')
+        assert authority.persistence.bindings.end_idle(epoch=authority.epoch, session_id=ref.session_id,
+                                                       target_id=target, reason='cli_close')
+        assert await runner._deliver_completion_notification('[finished] RESULT_proc_alpha', retry) is True
+        await authority._drain(ref)
+        assert len(_texts(authority, target, 'RESULT_proc_alpha')) == 1
+
+        runner, authority = await _restart(tmp_path, monkeypatch, authority)
+        assert ref.session_id not in authority.sessions
+        seen = _turns(runner, authority, target)
+        runner._completion_notification_batch_window = 0
+        events = (retry, fresh) if retry_first else (fresh, retry)
+        results = await asyncio.gather(*(
+            runner._enqueue_process_completion_notification(f"[finished] {event['output']}", event)
+            for event in events))
+        assert results == [True, True]
+        await authority._drain(ref)
+        assert seen == []
+        assert len(_texts(authority, target, 'RESULT_proc_alpha')) == 1
+        assert len(_texts(authority, target, 'RESULT_proc_bravo')) == 1
+        assert len(_admissions(authority, ref)) == 2
+        assert session_row(authority.persistence, target)['end_reason'] == 'cli_close'
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
 
 
 @pytest.mark.asyncio
