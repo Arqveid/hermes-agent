@@ -581,7 +581,7 @@ class CoordinationRepository(SubagentLedger, Protocol):
         ...
 
     def claim_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
-        """Claim a pending completion with no claim or a stale one, spending one attempt; a missing row is True with no write."""
+        """Claim a free or stale pending delivery, spending one attempt. If none remain, drop it and return False. A live claim is untouched; a missing row is True with no write."""
         ...
 
     def release_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:

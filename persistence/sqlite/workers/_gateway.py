@@ -289,11 +289,9 @@ def _claim(holder, conn, session_id, payload, *, execution_id):
     now = time.time()
     if row['state'] == 'running':
         return {'value': False}
-    changed = conn.execute('''UPDATE async_delegations SET delivery_claim=?,delivery_claimed_at=?,
-        delivery_attempts=delivery_attempts+1,updated_at=? WHERE delegation_id=? AND delivery_state='pending'
-        AND (delivery_claim IS NULL OR delivery_claimed_at < ?)''',
-        (payload['claim_id'], now, now, payload['delegation_id'], now - 300)).rowcount
-    return {'value': changed == 1}
+    from ..authority.coordination import _claim_pending_delivery
+    return {'value': _claim_pending_delivery(conn, payload['delegation_id'], payload['claim_id'],
+                                              row['delivery_attempts'], now)}
 
 
 # The ``delegation.ack``, ``drop``, ``defer`` and ``release`` updates of a claimed delivery.
