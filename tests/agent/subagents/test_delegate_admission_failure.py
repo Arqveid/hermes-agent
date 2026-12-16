@@ -59,6 +59,7 @@ def harness(monkeypatch):
     monkeypatch.setattr(_Batch, "run_child", run_child)
 
     def execute_inline(unit, **_kwargs):
+        assert all(not getattr(child, "_delegation_unit_id", None) for _, _, child in unit.children)
         state["inline"].append([i for i, _, _ in unit.children])
         return {"results": [{"task_index": i, "status": "completed"} for i, _, _ in unit.children]}
 
@@ -73,7 +74,9 @@ def harness(monkeypatch):
             if outcome == "scheduler":
                 return {"status": "rejected", "error": "Failed to schedule async delegation batch: boom"}
             return {"status": "rejected", "reason": ADMISSION_FAILED, "error": _ERROR}
-        monkeypatch.setattr(background, "dispatch_async_delegation_batch", fake_dispatch)
+        from contextlib import nullcontext
+        monkeypatch.setattr(background, "registered_dispatches", lambda *a, **kw: nullcontext((
+            lambda did, runner: fake_dispatch(delegation_id=did, runner=runner), None)))
 
     state["script"] = script
     return state
@@ -163,6 +166,7 @@ def test_failed_first_submit_withdraws_the_whole_split_before_inline(harness, mo
             raise RuntimeError("executor shut down")
 
     def inline(unit, **kwargs):
+        assert all(not getattr(child, "_delegation_unit_id", None) for _, _, child in unit.children)
         snapshots.append(snapshot())
         return {"results": []}
 
@@ -174,20 +178,20 @@ def test_failed_first_submit_withdraws_the_whole_split_before_inline(harness, mo
 
 
 @pytest.mark.parametrize("detached_only", [False, True])
-def test_split_during_retirement_never_offers_background_work(harness, monkeypatch, detached_only):
+@pytest.mark.parametrize("count", [1, 3])
+def test_retirement_never_offers_background_work(harness, monkeypatch, detached_only, count):
     from hermes_cli.backend_retirement import retirement
 
     monkeypatch.setattr(retirement, "acquire", lambda: False)
-    harness["script"]()
-    batch, _, children, _ = _batch(3, detached_only=detached_only)
+    monkeypatch.setattr(background, "_persist_dispatch", lambda *args: pytest.fail("registered while retiring"))
+    batch, _, children, _ = _batch(count, detached_only=detached_only)
     result = json.loads(_dispatch_background(batch))
-    assert not harness["dispatches"]
     if detached_only:
         assert "retiring" in result["error"] and not harness["inline"]
         assert all(child.close_count == 1 for child in children)
     else:
-        assert harness["inline"] == [[0, 1, 2]]
-        assert "SYNCHRONOUSLY" in result["note"]
+        assert harness["inline"] == [list(range(count))]
+        assert "retiring" in result["note"] and "SYNCHRONOUSLY" in result["note"]
 
 
 def test_capacity_rejection_still_falls_back_inline(harness):

@@ -17,6 +17,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -26,7 +27,7 @@ from hermes_constants import get_hermes_home, hermes_home_key
 from persistence import AuthorityRefusal
 from persistence.authority.coordination import (
     DELEGATION_CLAIM_STALE_SECONDS, DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ORPHAN_STALE_SECONDS,
-    DELEGATION_REPLAY_MAX_AGE_SECONDS, DELEGATION_TASK_KEYS, OwnerStamp,
+    DELEGATION_REPLAY_MAX_AGE_SECONDS, DELEGATION_TASK_FIELDS, OwnerStamp,
 )
 from agent.daemon_pool import DaemonThreadPoolExecutor
 from storage_user_copy import error_type_name
@@ -160,7 +161,7 @@ def _capture_routing_origin() -> dict[str, Any]:
 
 
 def _dispatch_task(record: dict[str, Any]) -> dict[str, Any]:
-    task = {key: record[key] for key in (*DELEGATION_TASK_KEYS, "task_transcripts", *_ROUTING_KEYS) if key in record}
+    task = {key: record[key] for key in (*DELEGATION_TASK_FIELDS, "task_transcripts", *_ROUTING_KEYS) if key in record}
     task["registration_id"] = record["_registration_id"] = uuid.uuid4().hex
     try:
         task["owner_cwd"] = os.getcwd()
@@ -827,44 +828,37 @@ def _drop_unsubmitted(record: dict[str, Any], *, confirmed: bool) -> None:
         logger.debug("Async delegation %s: could not retract its unsubmitted ledger row", delegation_id, exc_info=True)
 
 
-class SplitDispatch:
-    def __init__(self, siblings: list[dict[str, Any]]):
-        self.siblings = siblings
-        self.pending: dict[str, dict[str, Any]] = {}
-
-    def withdraw(self):
-        while self.pending:
-            _, record = self.pending.popitem()
-            _drop_unsubmitted(record, confirmed=True)
-
-
-def _dispatch(*, runner, max_async_children, capacity_error, split=None, **kwargs) -> dict[str, Any]:
-    retirement = backend_retirement.retirement
-
-    with retirement.work() as admitted:
+@contextmanager
+def registered_dispatches(units, *, max_async_children, capacity_error):
+    with backend_retirement.retirement.work() as admitted:
         if not admitted:
-            return {"status": "rejected", "error": "backend is retiring; reconnect to continue"}
-        if split is not None and split.pending:
-            delegation_id = kwargs["delegation_id"]
-            record = split.pending.pop(delegation_id)
+            yield None, {"status": "rejected", "reason": "retiring", "error": "backend is retiring; reconnect to continue"}
+            return
+        now = time.time()
+        records = [_dispatch_record(dispatched_at=now, **fields) for fields in units]
+        live_units, refusal = _register_dispatch(records[0], max_async_children, capacity_error, *records[1:])
+        if refusal is not None:
+            yield None, refusal
+            return
+        pending = {record["delegation_id"]: record for record in records}
+
+        def submit(delegation_id, runner):
+            record = pending.pop(delegation_id)
             with _records_lock:
                 if _records.get(delegation_id) is not record:
                     return {"status": "rejected", "reason": ADMISSION_FAILED, "error": ADMISSION_ERROR}
-            live_units = active_count()
-        else:
-            now = time.time()
-            record = _dispatch_record(dispatched_at=now, **kwargs)
-            others = []
-            if split is not None:
-                for fields in split.siblings:
-                    goal = _batch_goal(kwargs["goals"], fields["task_indexes"])
-                    others.append(_dispatch_record(dispatched_at=now, **(kwargs | fields | {"goal": goal})))
-            live_units, refusal = _register_dispatch(record, max_async_children, capacity_error, *others)
-            if refusal is not None:
-                return refusal
-            if split is not None:
-                split.pending.update((item["delegation_id"], item) for item in others)
-        return _submit_dispatch(record, runner, max(max_async_children, live_units))
+            return _submit_dispatch(record, runner, max(max_async_children, live_units))
+
+        try:
+            yield submit, None
+        finally:
+            for record in pending.values():
+                _drop_unsubmitted(record, confirmed=True)
+
+
+def _dispatch(*, runner, max_async_children, capacity_error, **kwargs) -> dict[str, Any]:
+    with registered_dispatches([kwargs], max_async_children=max_async_children, capacity_error=capacity_error) as (submit, refusal):
+        return refusal or submit(kwargs["delegation_id"], runner)
 
 
 def _register_dispatch(
@@ -1026,6 +1020,18 @@ def _batch_goal(goals, task_indexes):
     return selected[0] if len(selected) == 1 else f"{len(selected)} parallel subagents: " + "; ".join(g[:40] for g in selected)
 
 
+def registered_batch(units, *, goals, context, role, max_async_children, toolsets=None, slot_key=None, **routing):
+    slot_key = slot_key or units[0]["delegation_id"]
+    fields = [dict(**unit, goal=_batch_goal(goals, unit["task_indexes"]), goals=goals, context=context,
+                   role=role, toolsets=toolsets, slot_key=slot_key, **routing) for unit in units]
+    return registered_dispatches(
+        fields, max_async_children=max_async_children,
+        capacity_error=(
+            f"Async delegation capacity reached ({max_async_children} running). Wait for one to finish "
+            "(its result will re-enter the chat), or raise delegation.max_concurrent_children in "
+            "config.yaml to allow more concurrent background units."))
+
+
 def dispatch_async_delegation_batch(
     *, goals: list[str], context: Optional[str], toolsets: Optional[list[str]], role: str, model: Optional[str],
     session_key: str, parent_session_id: Optional[str] = None, runner: Callable[[], dict[str, Any]],
@@ -1034,7 +1040,6 @@ def dispatch_async_delegation_batch(
     progress_fn: Optional[Callable[[], tuple]] = None, slot_key: Optional[str] = None,
     task_indexes: Optional[list[int]] = None,
     task_transcripts: Optional[dict[str, str]] = None,
-    split: Optional[SplitDispatch] = None,
 ) -> dict[str, Any]:
     """Dispatch a fan-out unit (a whole batch, or one ``group`` of a delegate_task call) as ONE
     background unit: ``runner`` runs its tasks and returns the combined ``{"results": [...],
@@ -1042,18 +1047,14 @@ def dispatch_async_delegation_batch(
     by ``slot_key`` (in-unit parallelism is bounded separately) — and produces a SINGLE completion
     event carrying per-task ``results``."""
     delegation_id = delegation_id or _new_delegation_id()
-    handle = _dispatch(
-        delegation_id=delegation_id, goal=_batch_goal(goals, task_indexes), goals=goals, context=context,
-        split=split,
-        toolsets=toolsets, role=role, model=model, session_key=session_key,
-        parent_session_id=parent_session_id, runner=runner,
-        origin_ui_session_id=origin_ui_session_id, origin_session_id=origin_session_id,
-        interrupt_fn=interrupt_fn, max_async_children=max_async_children, progress_fn=progress_fn, slot_key=slot_key,
-        task_indexes=task_indexes, task_transcripts=task_transcripts,
-        capacity_error=(
-            f"Async delegation capacity reached ({max_async_children} running). Wait for one to finish "
-            "(its result will re-enter the chat), or raise delegation.max_concurrent_children in "
-            "config.yaml to allow more concurrent background units."))
+    unit = dict(delegation_id=delegation_id, model=model, interrupt_fn=interrupt_fn, progress_fn=progress_fn,
+                task_indexes=task_indexes, task_transcripts=task_transcripts)
+    with registered_batch(
+        [unit], goals=goals, context=context, toolsets=toolsets, role=role, session_key=session_key,
+        parent_session_id=parent_session_id, origin_ui_session_id=origin_ui_session_id, origin_session_id=origin_session_id,
+        max_async_children=max_async_children, slot_key=slot_key,
+    ) as (submit, refusal):
+        handle = refusal or submit(delegation_id, runner)
     if handle["status"] == "dispatched":
         logger.info("Dispatched async delegation batch %s (%d task(s), session_key=%s)",
                     delegation_id, len(task_indexes) if task_indexes is not None else len(goals), session_key or "<cli>")

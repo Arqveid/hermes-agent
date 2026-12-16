@@ -37,9 +37,13 @@ def test_lost_ack_reopens_owner_and_replays_same_ledger_receipt(tmp_path, split)
     store = RuntimeSessionStore(rpc, scope, tmp_path / 'outbox', max_bytes=8192)
     try:
         record = dict(delegation_id='deleg_owned', goal='inert', dispatched_at=time.time(),
-                       parent_session_id='parent', session_key='', origin_ui_session_id='', origin_session_id='')
-        record.update(context='共' * 800, goals=['inert', 'second'])
-        siblings = [dict(record, delegation_id='deleg_second', goal='second')] if split else []
+                      parent_session_id='parent', session_key='', origin_ui_session_id='', origin_session_id='',
+                      context='共' * 800, goals=['inert', 'second'], task_indexes=[0] if split else [0, 1])
+        siblings = []
+        if split:
+            with pytest.raises(AuthorityRefusal, match='invalid_params'):
+                WorkerDelegationLedger(store).dispatch(record, [dict(record, delegation_id='overlap')])
+            siblings = [dict(record, delegation_id='deleg_second', goal='second', task_indexes=[1])]
         with pytest.raises(WorkerPersistenceError, match='outbox_full'):
             WorkerDelegationLedger(store).dispatch(dict(record, goal='x' * 8192), siblings)
         with pytest.raises(TimeoutError, match='lost_ack'):
