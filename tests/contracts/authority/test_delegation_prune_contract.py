@@ -1,19 +1,20 @@
 """Contract cases for ``prune_delegation_ledger`` keeping the units still owed a resume.
 
-A unit is owed a resume while one of its children's subagent records is ``resumable`` or ``expired``, owed its one report (``auto_promised`` set, no ``auto_gave_up``) and names the unit as its ``unit_id``: the give-up failure is routed through that unit row, so neither the retention delete nor the terminal cap may remove it. The pending cap is not narrowed. The clock is pinned through ``time.time``.
+A child's failure report needs its unit route even during a continue claim. The pending cap is unchanged.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from persistence import DelegationId
+from persistence import DelegationId, SessionId
 from persistence.authority.coordination import (
     DELEGATION_MAX_DURABLE_PENDING,
     DELEGATION_MAX_RETAINED_TERMINAL,
     DELEGATION_RETENTION_SECONDS,
 )
-from persistence.authority.subagents import SubagentState, SubagentWrite
+from persistence.authority.subagents import AutoRefusal, GaveUpCompletion, GiveUpOutcome, SubagentState, SubagentWrite
+from persistence.conversation.sessions import NewSession
 from tests.contracts.authority.test_delegation_ledger_contract import NOW, complete, dispatch
 
 
@@ -48,6 +49,41 @@ def test_retention_keeps_a_unit_owed_a_resume(backend, scope_a, clock):
     # CONTRACT: an old delivered row is deleted unless a child still owed its report reports through it.
     kept = {did for did in (owed, gave_up, free, expired) if coord.get_delegation(delegation_id=did) is not None}
     assert kept == {owed, expired}
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_prune_preserves_the_report_route_during_a_refused_continue(backend, scope_a, clock, automatic):
+    store = backend.open(scope_a)
+    parent = SessionId("parent-1")
+    store.sessions.create(NewSession(session_id=parent, source="cli"))
+    coord = store.coordination
+    unit = _delivered(coord, "u-1")
+    _child(coord, "sa-1", unit, auto_promised=True)
+    clock[0] += DELEGATION_RETENTION_SECONDS + 1
+    if automatic:
+        claim = coord.claim_auto_resume(subagent_id="sa-1", expected_attempts=0, parent_session_id=parent,
+                                        owner_pid=2, owner_started_at=3)
+        assert claim.record is not None
+    else:
+        assert coord.claim_subagent(subagent_id="sa-1", expected_state=SubagentState.RESUMABLE,
+                                    owner_pid=2, owner_started_at=3)
+    coord.prune_delegation_ledger()
+    if automatic:
+        coord.settle_auto_refusal(subagent_id="sa-1", kind=AutoRefusal.TRANSIENT, attempts=0, note="full", owner_pid=2)
+    else:
+        coord.hand_back_subagent(subagent_id="sa-1", state=SubagentState.RESUMABLE, promised=True, owner_pid=2)
+    route = coord.get_delegation_route(delegation_id=unit)
+    assert route is not None
+    report = DelegationId("u-1:auto:sa-1")
+    completion = GaveUpCompletion(unit_id=unit, unit_updated_at=route.updated_at, owner_pid=2, owner_started_at=3,
+                                  event={"delegation_id": report, "session_key": route.origin_session,
+                                         "completed_at": clock[0]}, result={"status": "failed"})
+    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="deadline", completion=completion)
+    assert outcome == GiveUpOutcome.RECORDED
+    coord.prune_delegation_ledger()
+    assert coord.get_delegation_route(delegation_id=unit) is None
+    assert coord.claim_delivery(delegation_id=report, claim_id="parent")
+    assert coord.complete_delivery(delegation_id=report, claim_id="parent")
 
 
 def test_terminal_cap_neither_counts_nor_deletes_kept_units(backend, scope_a, clock):

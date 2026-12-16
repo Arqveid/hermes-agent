@@ -50,11 +50,12 @@ OWED_SQL = "json_extract(record_json, '$.auto_promised') AND json_extract(record
 # The one marker of a debt the parent cleared: ``auto_promised`` false, set in the same write as the cancel.
 CANCEL_DEBT = "'$.auto_promised', json('false')"
 _SET_CANCEL = "'$.auto_cancel', json_object('state', ?, 'note', ?)"
-# The ledger prune keeps the unit row a waiting child reports on: a silent unit is 'delivered', the first kind the
-# count cap deletes, and the child's give-up failure is routed through that row.
+# An otherwise delivered unit still routes its child's failure. Even a manual claim, which clears
+# auto_promised, can hand the promise back if the continue is refused.
 KEEP_WAITING_UNITS_SQL = (
     " AND delegation_id NOT IN (SELECT json_extract(record_json, '$.unit_id') FROM resumable_subagents WHERE "
-    f"state IN ('resumable','expired') AND {OWED_SQL} AND json_extract(record_json, '$.unit_id') IS NOT NULL)")
+    f"(state='claimed' OR (state IN ('resumable','expired') AND {OWED_SQL})) "
+    "AND json_extract(record_json, '$.unit_id') IS NOT NULL)")
 
 
 def _record(row) -> SubagentRecord:
