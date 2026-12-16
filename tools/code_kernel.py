@@ -948,7 +948,7 @@ def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str) -> str:
 
 def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[str, Any], *,
                  timeout: int, sandbox_tools: frozenset, reused: bool,
-                 state_reset: bool, exec_start: float) -> dict[str, Any]:
+                 state_reset: bool, exec_start: float, project_cwd: bool = False) -> dict[str, Any]:
     """Assemble the tool result for one settled cell (disposing the kernel where the contract says so)."""
     from tools.code_execution_tool import (
         _sandbox_failure_hint, _sanitize_output_text, _truncate_stdout_text,
@@ -970,6 +970,11 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
         "kernel": {"mode": "session", "reused": reused,
                    "execution_count": kernel.execution_count, "state_reset": state_reset},
     }
+    # The next cell's cwd cannot establish where an earlier relative read started.
+    cwd = payload.get("cwd")
+    if (project_cwd and isinstance(cwd, str) and 0 < len(cwd) <= 512
+            and cwd.isprintable() and os.path.isabs(cwd) and clean(cwd) == cwd):
+        result["kernel"]["entry_cwd"] = cwd
     result.update(stdout_metadata)
     from tools.code_execution_rpc import tool_errors_since
     tool_errors = tool_errors_since(kernel.tool_call_log, kernel.cell_log_start)
@@ -1105,7 +1110,7 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
             result = _cell_result(
                 kernel, key, status, payload,
                 timeout=timeout, sandbox_tools=sandbox_tools, reused=reused,
-                state_reset=state_reset, exec_start=exec_start,
+                state_reset=state_reset, exec_start=exec_start, project_cwd=bool(child_cwd),
             )
             result.update(_cwd_fallback_fields(missing_cwd, payload.get("cwd"), child_cwd, staging_dir))
             return json.dumps(result, ensure_ascii=False)
