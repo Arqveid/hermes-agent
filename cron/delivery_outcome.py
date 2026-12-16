@@ -15,9 +15,13 @@ idempotent and never rewrites a later run's status.
 from __future__ import annotations
 
 import logging
+import sqlite3
+from contextlib import closing
 from typing import Optional
 
-from cron.delivery_queue import unknown_deliveries
+from cron.delivery_queue import queue_path
+from hermes_cli.sqlite_safe_read import connect_tracked
+from sqlite_support import read_only_db_uri
 
 logger = logging.getLogger(__name__)
 
@@ -233,11 +237,38 @@ _UNDELIVERED_NOTES = {
 _SILENT_OUTCOMES = (None, "suppressed", "suppressed_acked")
 
 
+def _unknown_deliveries(execution_ids: list[str]) -> set[str]:
+    """Read one execution page without opening a writer or racing retention between tables."""
+    if not execution_ids:
+        return set()
+    path = queue_path()
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return set()  # Inline-only homes have no queue.
+    except OSError:
+        return set(execution_ids)
+    keys = ",".join(f"?{i}" for i in range(1, len(execution_ids) + 1))
+    try:
+        with closing(connect_tracked(read_only_db_uri(path), tracking_path=path, uri=True, timeout=0.1)) as conn:
+            rows = conn.execute(
+                f"""SELECT execution_id FROM deliveries
+                    WHERE execution_id IN ({keys}) AND status='unknown'
+                    UNION ALL SELECT execution_id FROM delivery_tombstones
+                    WHERE execution_id IN ({keys}) AND terminal_status='unknown'""",
+                execution_ids,
+            )
+            return {row[0] for row in rows}
+    except (OSError, sqlite3.Error):
+        logger.debug("Could not verify cron delivery outcomes", exc_info=True)
+        return set(execution_ids)
+
+
 def reported_outcomes(rows: list[dict]) -> dict[str, Optional[str]]:
     """A fenced send counts as a failure for alerts, not proof the platform refused it."""
     outcomes = {row["id"]: row.get("delivery_outcome") for row in rows}
     candidates = [key for key, value in outcomes.items() if value in ("failed", "queued")]
-    for key in unknown_deliveries(candidates):
+    for key in _unknown_deliveries(candidates):
         outcomes[key] = "unknown"
     return outcomes
 
