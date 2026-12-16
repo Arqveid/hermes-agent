@@ -214,6 +214,16 @@ def own_detached_key(key, session_id) -> bool:
     return isinstance(key, str) and detached_session_id(key) == session_id
 
 
+async def batch_admission_route(runner, first, size: int) -> str:
+    from gateway.session_local_recovery import restore_completion_route
+    key = str(first.get('session_key') or '')
+    restore_completion_route(runner, key)
+    if size == 1 or first.get('origin_session_id'):
+        return key
+    routed = await follow_detached_pin(runner, first)
+    return str(routed.get('session_key') or '')
+
+
 async def follow_detached_pin(runner, evt):
     """*evt* (a background result) on its pinned conversation's detached key, else *evt* itself.
 
