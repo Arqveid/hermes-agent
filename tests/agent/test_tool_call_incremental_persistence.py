@@ -180,8 +180,10 @@ def test_run_conversation_flushes_assistant_tool_call_before_execution():
     assert result["final_response"] == "done"
 
 
-@pytest.mark.parametrize("marker", ["ok", "locked", "refused"])
-def test_registry_dispatch_requires_a_durable_attempt(tmp_path, monkeypatch, marker):
+@pytest.mark.parametrize("marker,explainer", [
+    ("ok", True), ("locked", True), ("locked", False), ("refused", True), ("stopped", True),
+])
+def test_registry_dispatch_requires_a_durable_attempt(tmp_path, monkeypatch, marker, explainer):
     from persistence.conversation.messages import ConversationRequest
     from tools.registry import ToolEntry, registry
 
@@ -200,34 +202,62 @@ def test_registry_dispatch_requires_a_durable_attempt(tmp_path, monkeypatch, mar
             observed.append(counts.get(request["_tool_call_uids"]["call_1"]))
         return '{"result":"ok"}'
 
+    schema = _make_tool_defs("web_search")[0]["function"]
+    schema["parameters"]["properties"]["query"] = {"type": "string"}
     entry = ToolEntry(
-        name="web_search", toolset="web", schema=_make_tool_defs("web_search")[0]["function"],
+        name="web_search", toolset="web", schema=schema,
         handler=handler, check_fn=None, requires_env=[], is_async=False, description="", emoji="",
     )
     original = registry.get_entry
     monkeypatch.setattr(registry, "get_entry", lambda name, **kw: entry if name == entry.name else original(name, **kw))
+    monkeypatch.setattr(agent, "_turn_completion_explainer_enabled", lambda: explainer)
+    calls = [_mock_tool_call(arguments='{"query":"first"}')]
+    if marker == "refused":
+        from tools import calls as call_path
+        guards = MagicMock(wraps=call_path._pre_dispatch_guards)
+        monkeypatch.setattr(call_path, "_pre_dispatch_guards", guards)
+    if marker in ("locked", "refused"):
+        calls.append(_mock_tool_call(arguments='{"query":"second"}', call_id="call_2"))
+        monkeypatch.setattr(agent, "_execute_tool_calls_concurrent", agent._execute_tool_calls_sequential)
     if marker != "ok":
-        def reject(*args, **kwargs):
-            if marker == "locked":
-                raise sqlite3.OperationalError("database is locked")
-            return False
+        record = type(db.messages).record_tool_attempt
+
+        def reject(self, *args, **kwargs):
+            if marker == "refused":
+                return False
+            if kwargs["call_id"] == "call_1":
+                written = record(self, *args, **kwargs)
+                if marker == "stopped":
+                    agent._interrupt_requested = True
+                return written
+            raise sqlite3.OperationalError("database is locked")
 
         monkeypatch.setattr(type(db.messages), "record_tool_attempt", reject)
     create = agent.client.chat.completions.create
     create.side_effect = [
-        _mock_response(content="", finish_reason="tool_calls", tool_calls=[_mock_tool_call()]),
+        _mock_response(content="", finish_reason="tool_calls", tool_calls=calls),
         _mock_response(content="done"),
     ]
-    reply = agent.run_conversation("Look it up")
-    if marker == "ok":
-        assert observed == ["entered", 1]
+    try:
+        reply = agent.run_conversation("Look it up")
+    finally:
+        db.close()
+    assert observed == ([] if marker in ("refused", "stopped") else ["entered", 1])
+    if marker == "refused":
+        assert guards.call_count == 1
+    if marker == "stopped":
+        assert reply["turn_exit_reason"] == "interrupted_by_user"
+    elif marker == "ok":
         assert reply["final_response"] == "done"
     else:
-        assert observed == []
         assert reply["failed"] and create.call_count == 1
         assert reply["turn_exit_reason"] == "session_persistence_failed"
+        assert reply["final_response"] == reply["error"]
+        assert "before repeating" in reply["error"]
+        assert "send it again" not in reply["error"]
         if marker == "locked":
             assert reply["failure_reason"] == "session_persistence_failed:locked"
+            assert "busy" in reply["error"]
 
 
 def test_interim_assistant_is_durable_before_ui_projection_on_abnormal_exit(tmp_path):
@@ -343,6 +373,34 @@ def test_locked_flush_exception_surfaces_locked_cause_in_result_contract():
     assert isinstance(result.get("error"), str) and result["error"].strip() != ""
     assert "busy" in result["error"].lower()
     assert "disk" not in result["error"].lower()
+
+
+def test_locked_request_after_an_earlier_tool_does_not_suggest_repeating(monkeypatch):
+    from agent.turn_tool_tally import count_attempt
+
+    agent = _make_agent()
+    create = agent.client.chat.completions.create
+    create.side_effect = [
+        _mock_response(content="", finish_reason="tool_calls", tool_calls=[_mock_tool_call(call_id=cid)])
+        for cid in ("first", "second")
+    ]
+
+    def execute(message, messages, *args):
+        count_attempt(agent)
+        messages.append(make_tool_result_message("web_search", "done", message.tool_calls[0].id))
+
+    def flush(messages, *args, **kwargs):
+        if messages and messages[-1].get("tool_calls") and messages[-1]["tool_calls"][0]["id"] == "second":
+            raise sqlite3.OperationalError("database is locked")
+        return True
+
+    monkeypatch.setattr(agent, "_flush_messages_to_session_db", flush)
+    monkeypatch.setattr(agent, "_execute_tool_calls", execute)
+    monkeypatch.setattr(agent, "_persist_session", MagicMock())
+    reply = agent.run_conversation("Look up both")
+    assert reply["tool_calls_attempted"] == 1
+    assert reply["failure_reason"] == "session_persistence_failed:locked"
+    assert "before repeating" in reply["final_response"]
 
 
 def test_persistence_cause_resets_between_turns():

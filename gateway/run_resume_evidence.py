@@ -36,8 +36,6 @@ def _without_chatter(history):
 
 
 class _ResumeHistory(list):
-    """Only the matched store read can supply dispatch evidence, never replay or cached message fields."""
-
     def __init__(self, rows, store, session_id):
         super().__init__(rows)
         self.store = store

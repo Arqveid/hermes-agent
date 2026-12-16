@@ -11,6 +11,12 @@ def reset(agent):
         agent._turn_tool_tally = {"attempted": 0, "refused": 0, "refused_names": []}
 
 
+def has_attempts(agent) -> bool:
+    with _lock:
+        tally = getattr(agent, "_turn_tool_tally", None)
+        return tally is not None and tally["attempted"] > 0
+
+
 def export(agent, result):
     with _lock:
         tally = getattr(agent, "_turn_tool_tally", None)

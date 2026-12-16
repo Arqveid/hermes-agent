@@ -47,6 +47,16 @@ class ToolRoundVerdict:
     result: Optional[dict[str, Any]] = None
 
 
+def _tool_storage_warning(agent):
+    from agent.i18n import t
+
+    # A sibling or an earlier round may already have acted. Don't recommend a blind retry.
+    busy = getattr(agent, "_last_persistence_error_cause", None) == "locked"
+    return t("explainer.no_reply_prefix") + t(
+        "explainer.persistence.tool_round_busy" if busy else "explainer.persistence.tool_round"
+    )
+
+
 def run_tool_round(
     agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any,
     conversation_history: Any, api_call_count: Any, effective_task_id: Any, user_message: Any,
@@ -158,8 +168,9 @@ def run_tool_round(
         # state; break rather than retry. No recorded cause means genuinely unknown.
         if getattr(agent, "_last_persistence_error_cause", None) is None:
             agent._last_persistence_error_cause = "unknown"
+        from agent.turn_tool_tally import has_attempts
         _turn_exit_reason = "session_persistence_failed"
-        final_response = ""
+        final_response = _tool_storage_warning(agent) if has_attempts(agent) else ""
         failed = True
         return _verdict("break")
 
@@ -187,10 +198,8 @@ def run_tool_round(
     finish_tool_round(agent)
 
     if getattr(agent, "_incremental_persistence_failed", False):
-        # Tool result could not be made canonical: never send the in-memory result to
-        # the model or project later events from this turn.
         _turn_exit_reason = "session_persistence_failed"
-        final_response = ""
+        final_response = _tool_storage_warning(agent)
         failed = True
         return _verdict("break")
 
