@@ -1338,16 +1338,13 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
 
     def drain_notifications(
         self, session_key: str = "", owns_event=None, *, skip_poll_observed: bool = True,
+        include_delegations: bool = True,
     ) -> list[tuple[dict, str]]:
-        """Pop all pending events and return ``(raw_event, formatted_text)`` pairs.
-        Skips completions per ``_drain_should_skip`` (gateway/TUI pass
-        ``skip_poll_observed=False``). Routing (``_owns_event``): async-delegation events
-        always need ownership proof, ordinary events once they carry ``session_key`` or
-        ``origin_ui_session_id``; ``owns_event(evt)`` (strongest; the TUI passes a
-        compression-chain-aware check) consumes ONLY on True, ``session_key`` uses plain
-        equality; non-owned events are re-queued for their owner. No filter consumes
-        everything (legacy single-session) except restored delegation payloads (fail-closed)."""
-        self.restore_completions()
+        """Return owned events with rendered text and requeue the rest. ``owns_event`` overrides
+        key equality. With ``include_delegations=False``, leave queued delegation events and
+        ledger recovery to their owner without consuming the registry's first replay."""
+        if include_delegations:
+            self.restore_completions()
         results: list[tuple[dict, str]] = []
         requeue: list[dict] = []
         # delegation.surface_child_process_notifications, read at most once per drain
@@ -1359,7 +1356,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             except Exception:
                 break
             is_async_delegation = evt.get("type") == "async_delegation"
-            if not self._owns_event(evt, session_key, owns_event, is_async_delegation):
+            if (is_async_delegation and not include_delegations) or not self._owns_event(
+                    evt, session_key, owns_event, is_async_delegation):
                 requeue.append(evt)
                 continue
             # Routing happened first so a foreign session cannot drop the owner's
