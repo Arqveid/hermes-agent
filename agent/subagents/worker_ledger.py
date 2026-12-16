@@ -43,6 +43,7 @@ class WorkerDelegationLedger:
     def dispatch(self, record, siblings=()):
         from agent.subagents.background import _ROUTING_KEYS
         from persistence.authority.coordination import DELEGATION_ROUTE_KEYS, DELEGATION_TASK_KEYS
+        from persistence.workers.delegations import SHARED_DISPATCH_KEYS
 
         route = {key: record.get(key, '') for key in DELEGATION_ROUTE_KEYS}
         if route['parent_session_id'] != self.store.scope['session_id']:
@@ -59,6 +60,11 @@ class WorkerDelegationLedger:
         payload = route | unit(record) | {'dispatched_at': record['dispatched_at']}
         if siblings:
             payload['siblings'] = [unit(item) for item in siblings]
+            for sibling in payload['siblings']:
+                for key in SHARED_DISPATCH_KEYS:
+                    if sibling['task'].get(key) != payload['task'].get(key):
+                        raise WorkerPersistenceError('invalid_params')
+                    sibling['task'].pop(key, None)
         return call_off_event_loop(self.store._apply, 'delegation.dispatch', payload)['value']
 
     def complete(self, event, result, delivery='pending'):

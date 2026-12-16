@@ -201,9 +201,8 @@ def _owned(conn, session_id, execution_id, delegation_id):
 
 # ``delegation.dispatch``: record a running delegation of this worker, its route checked against the session.
 def _dispatch(holder, conn, session_id, payload, *, execution_id, worker_pid, owner_started_at, probe_refused):
-    _shape(payload, {'delegation_id', 'task', 'dispatched_at', *_ROUTE} | ({'siblings'} if isinstance(payload, dict) and 'siblings' in payload else set()))
-    _number(payload['dispatched_at'])
     units = dispatch_units(payload)
+    _number(payload['dispatched_at'])
     session = conn.execute('SELECT source,session_key FROM sessions WHERE id=?', (session_id,)).fetchone()
     # Only compute registrations are currently enabled. Native/child origins need
     # an owner-reserved source envelope, not worker-selected transport identities.

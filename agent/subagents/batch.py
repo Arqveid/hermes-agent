@@ -279,6 +279,7 @@ _SYNC_FALLBACK_NOTES = {
         "finite chat using -Q, --oneshot, or non-TTY stdio, `hermes -z`, a /bg background task, a cron "
         "job, a Kanban worker, or a stateless HTTP endpoint). The subagent(s) ran SYNCHRONOUSLY and the result is included above."
     ),
+    "retiring": "The backend is retiring, so the subagent(s) ran SYNCHRONOUSLY instead of in the background.",
     "at_capacity": (
         "The background delegation pool was at capacity (delegation.max_concurrent_children), so the subagent(s) ran "
         "SYNCHRONOUSLY and the result is included above. Raise "
@@ -516,7 +517,9 @@ def _dispatch_background(batch: _Batch) -> str:
 
     with retirement.work() as admitted:
         if not admitted:
-            return _refuse_detached_only(batch, "backend is retiring; reconnect to continue")
+            if batch.detached_only:
+                return _refuse_detached_only(batch, "backend is retiring; reconnect to continue")
+            return _run_sync_with_note(batch, "retiring")
         split = SplitDispatch([_unit_fields(other, other.unit_id) for other in units[1:]])
         try:
             return _submit_units(batch, units, routing, split)

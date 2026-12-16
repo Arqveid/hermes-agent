@@ -88,9 +88,8 @@ def _owned(table: Mapping[str, dict[str, Any]], session_id: str, execution_id: s
 
 def _dispatch(*, worker_pid: int, owner_started_at: Optional[int], probe_refused: Optional[str]) -> Handler:
     def handle(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
-        _shape(payload, {"delegation_id", "task", "dispatched_at", *DELEGATION_ROUTE_KEYS} | ({"siblings"} if isinstance(payload, dict) and "siblings" in payload else set()))
-        _number(payload["dispatched_at"])
         units = dispatch_units(payload)
+        _number(payload["dispatched_at"])
         sid, eid = step.session_id, step.worker["execution_id"]
         session = step.sessions.get(sid)
         if session is None or session["source"] not in DELEGATION_ORIGIN_SOURCES:

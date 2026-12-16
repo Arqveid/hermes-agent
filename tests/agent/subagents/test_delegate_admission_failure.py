@@ -173,6 +173,23 @@ def test_failed_first_submit_withdraws_the_whole_split_before_inline(harness, mo
     assert not background.has_live_for_session(parent_session_id=batch.parent_agent.session_id)
 
 
+@pytest.mark.parametrize("detached_only", [False, True])
+def test_split_during_retirement_never_offers_background_work(harness, monkeypatch, detached_only):
+    from hermes_cli.backend_retirement import retirement
+
+    monkeypatch.setattr(retirement, "acquire", lambda: False)
+    harness["script"]()
+    batch, _, children, _ = _batch(3, detached_only=detached_only)
+    result = json.loads(_dispatch_background(batch))
+    assert not harness["dispatches"]
+    if detached_only:
+        assert "retiring" in result["error"] and not harness["inline"]
+        assert all(child.close_count == 1 for child in children)
+    else:
+        assert harness["inline"] == [[0, 1, 2]]
+        assert "SYNCHRONOUSLY" in result["note"]
+
+
 def test_capacity_rejection_still_falls_back_inline(harness):
     harness["script"]("scheduler")
     batch, *_ = _batch(1)

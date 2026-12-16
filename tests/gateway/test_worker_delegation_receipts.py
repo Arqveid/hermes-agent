@@ -15,6 +15,7 @@ from tests.gateway.fixtures.storage_handles import close_storage_handles, storag
 
 @pytest.mark.parametrize('split', [False, True])
 def test_lost_ack_reopens_owner_and_replays_same_ledger_receipt(tmp_path, split):
+    from agent.runtime_session_store import WorkerPersistenceError
     from agent.subagents.worker_ledger import WorkerDelegationLedger
     from gateway.session_worker_delegation import persist_worker_delegation
     db = storage_handle(tmp_path)
@@ -33,11 +34,14 @@ def test_lost_ack_reopens_owner_and_replays_same_ledger_receipt(tmp_path, split)
         if lost.pop() if lost else False:
             raise TimeoutError('lost_ack')
         return result
-    store = RuntimeSessionStore(rpc, scope, tmp_path / 'outbox')
+    store = RuntimeSessionStore(rpc, scope, tmp_path / 'outbox', max_bytes=8192)
     try:
         record = dict(delegation_id='deleg_owned', goal='inert', dispatched_at=time.time(),
                        parent_session_id='parent', session_key='', origin_ui_session_id='', origin_session_id='')
+        record.update(context='共' * 800, goals=['inert', 'second'])
         siblings = [dict(record, delegation_id='deleg_second', goal='second')] if split else []
+        with pytest.raises(WorkerPersistenceError, match='outbox_full'):
+            WorkerDelegationLedger(store).dispatch(dict(record, goal='x' * 8192), siblings)
         with pytest.raises(TimeoutError, match='lost_ack'):
             WorkerDelegationLedger(store).dispatch(record, siblings)
         db.close()
@@ -49,6 +53,8 @@ def test_lost_ack_reopens_owner_and_replays_same_ledger_receipt(tmp_path, split)
                                              generation=0, adoption_secret='private')
         store.adopt(adopted.owner_epoch)
         assert store.retry_pending() == [{'value': None}]
+        for row in db.coordination.list_inflight_delegations():
+            assert row.task['goals'] == record['goals'] and row.task['context'] == record['context']
         # Transcript operations and ledger operations cannot consume the same sequence twice.
         db.worker_executions.persist_operation(epoch=replacement, execution_id='worker', session_id='parent', generation=0,
                                                sequence=2, operation='transcript.append', payload={'messages': [{'role': 'user', 'content': 'one'}]})

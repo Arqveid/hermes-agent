@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, fields, is_dataclass
 from typing import TYPE_CHECKING, Any, Literal, Mapping, Protocol
 
-from ..authority.coordination import DELEGATION_TASK_KEYS
+from ..authority.coordination import DELEGATION_ROUTE_KEYS, DELEGATION_TASK_KEYS
 from ..core.errors import AuthorityRefusal
 from ..core.fences import AuthorityEpoch, ExecutionGeneration
 from ..core.identity import JsonValue, SessionId
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from .executions import WorkerExecutionId
 
 __all__ = [
+    "SHARED_DISPATCH_KEYS",
     "WorkerDelegationChild",
     "WorkerDelegationClaim",
     "WorkerDelegationCompletion",
@@ -33,9 +34,12 @@ __all__ = [
 ]
 
 
+SHARED_DISPATCH_KEYS = frozenset({"goals", "context"})
+
+
 @dataclass(frozen=True, slots=True)
 class WorkerDelegationDispatch:
-    """A ``delegation.dispatch`` payload: the delegation's id, task document, dispatch time and the four route keys a completion repeats, plus optional siblings sharing that route and timestamp."""
+    """A ``delegation.dispatch`` payload: the delegation's id, task document, dispatch time and the four route keys a completion repeats, plus optional siblings sharing that route and timestamp. Sibling tasks inherit the first task's ``goals`` and ``context`` when omitted."""
 
     delegation_id: str
     task: Mapping[str, JsonValue]
@@ -93,12 +97,15 @@ def delegation_payload(value: Any) -> Any:
 
 
 def dispatch_units(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Validate each unit after the receipt fences. Only the enclosing call can supply routing."""
+    required = {"delegation_id", "task", "dispatched_at", *DELEGATION_ROUTE_KEYS}
+    if not isinstance(payload, dict) or set(payload) - {"siblings"} != required:
+        raise AuthorityRefusal("invalid_params")
     siblings = payload.get("siblings", [])
     if not isinstance(siblings, list):
         raise AuthorityRefusal("invalid_params")
     units: dict[str, dict[str, Any]] = {}
     first = {"delegation_id": payload["delegation_id"], "task": payload["task"]}
+    shared = {}
     for unit in (first, *siblings):
         if not isinstance(unit, dict) or set(unit) != {"delegation_id", "task"}:
             raise AuthorityRefusal("invalid_params")
@@ -107,7 +114,9 @@ def dispatch_units(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
             raise AuthorityRefusal("invalid_params")
         if did in units:
             raise AuthorityRefusal("admission_conflict")
-        units[did] = task
+        if unit is first:
+            shared = {key: task[key] for key in SHARED_DISPATCH_KEYS if key in task}
+        units[did] = shared | task
     return units
 
 
