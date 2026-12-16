@@ -320,7 +320,7 @@ class TestResumePendingSystemNote:
         assert "outcome UNKNOWN" in seen
 
     @pytest.mark.parametrize(('answers', 'text', 'case'), [
-        (0, '', 'plain'), (1, '', 'plain'), (1, 'continue', 'plain'), (2, '', 'plain'), (1, '', 'cached'),
+        (0, '', 'plain'), (0, '', 'started'), (1, '', 'plain'), (1, 'continue', 'plain'), (2, '', 'plain'), (1, '', 'cached'),
         (1, '', 'merged'), (1, '', 'observed'), (1, '', 'addressed'), (1, '', 'mismatched'), (1, '', 'read_failure'),
     ])
     def test_reopened_transcript_names_only_missing_results(self, tmp_path, answers, text, case):
@@ -339,6 +339,15 @@ class TestResumePendingSystemNote:
             {'id': 'fc_item', 'call_id': 'call_write', 'type': 'function',
              'function': {'name': 'write_file', 'arguments': '{"path":"target.txt"}'}},
         ]})
+        if case == 'started':
+            owner = store._persistence_for_session_id(sid)
+            request = store.load_transcript(sid, repair_alternation=False)[-1]
+            assert owner.coordination.try_acquire_turn_lease(session_id=sid, holder='turn', ttl_seconds=300.0)
+            assert owner.messages.record_tool_attempt(
+                sid, message_uid=request['message_uid'], call_id='call_read', call_uid=request['_tool_call_uids']['call_read'],
+                attempt_uid='first', turn_lease_holder='turn',
+            )
+            owner.coordination.release_turn_lease(session_id=sid, holder='turn')
         results = [('call_read', 'read data'), ('call_write', 'saved')][:answers]
         for call_id, result in results:
             store.append_to_transcript(sid, {'role': 'tool', 'tool_call_id': call_id, 'content': result})
@@ -375,6 +384,8 @@ class TestResumePendingSystemNote:
             assert ctx.message is not None and 'UNKNOWN effect' in ctx.message
             missing_write = len(results) < 2 and case not in ('addressed', 'mismatched', 'read_failure')
             assert ('call id call_read)' in ctx.message) == (answers == 0)
+            assert ('call id call_read) — dispatch recorded' in ctx.message) == (case == 'started')
+            assert 'call id call_write) — dispatch recorded' not in ctx.message
             assert ('call id call_write)' in ctx.message) == missing_write
             assert ('write_file' in ctx.message and 'target.txt' in ctx.message) == missing_write
             assert ('outcome UNKNOWN' in ctx.message) == missing_write

@@ -526,6 +526,11 @@ class SessionTranscriptMixin(SessionStoreHost):
             logger.debug("has_platform_message_id lookup failed", exc_info=True)
             return False
 
+    def tool_attempt_counts(self, session_id: str, message_uid: str) -> dict[str, int]:
+        tip = self._compression_tip_for_session_id(self._follow_reroutes(session_id))
+        store = self._persistence_for_session_id(tip) if tip else None
+        return store.messages.tool_attempt_counts(tip, message_uid) if tip and store else {}
+
     def transcript_tail_role(self, session_id: str) -> Optional[str]:
         """Role of the newest live conversation row on the route ``load_transcript`` reads (``None``
         when empty, no DB, or the read fails — the boundary write would fail the same way)."""

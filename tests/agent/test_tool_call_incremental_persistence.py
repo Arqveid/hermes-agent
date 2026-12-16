@@ -180,6 +180,56 @@ def test_run_conversation_flushes_assistant_tool_call_before_execution():
     assert result["final_response"] == "done"
 
 
+@pytest.mark.parametrize("marker", ["ok", "locked", "refused"])
+def test_registry_dispatch_requires_a_durable_attempt(tmp_path, monkeypatch, marker):
+    from persistence.conversation.messages import ConversationRequest
+    from tools.registry import ToolEntry, registry
+
+    agent = _make_agent()
+    sid = "registry-attempt"
+    path = tmp_path / "state.db"
+    db = _attach_real_session_db(agent, path, sid)
+    observed = []
+
+    def handler(args):
+        observed.append("entered")
+        with open_persistence_reader(path) as reader:
+            rows = conversation(reader, sid, ConversationRequest(repair_alternation=False))
+            request, = [m for m in rows if m.get("tool_calls")]
+            counts = reader.messages.tool_attempt_counts(sid, request["message_uid"])
+            observed.append(counts.get(request["_tool_call_uids"]["call_1"]))
+        return '{"result":"ok"}'
+
+    entry = ToolEntry(
+        name="web_search", toolset="web", schema=_make_tool_defs("web_search")[0]["function"],
+        handler=handler, check_fn=None, requires_env=[], is_async=False, description="", emoji="",
+    )
+    original = registry.get_entry
+    monkeypatch.setattr(registry, "get_entry", lambda name, **kw: entry if name == entry.name else original(name, **kw))
+    if marker != "ok":
+        def reject(*args, **kwargs):
+            if marker == "locked":
+                raise sqlite3.OperationalError("database is locked")
+            return False
+
+        monkeypatch.setattr(type(db.messages), "record_tool_attempt", reject)
+    create = agent.client.chat.completions.create
+    create.side_effect = [
+        _mock_response(content="", finish_reason="tool_calls", tool_calls=[_mock_tool_call()]),
+        _mock_response(content="done"),
+    ]
+    reply = agent.run_conversation("Look it up")
+    if marker == "ok":
+        assert observed == ["entered", 1]
+        assert reply["final_response"] == "done"
+    else:
+        assert observed == []
+        assert reply["failed"] and create.call_count == 1
+        assert reply["turn_exit_reason"] == "session_persistence_failed"
+        if marker == "locked":
+            assert reply["failure_reason"] == "session_persistence_failed:locked"
+
+
 def test_interim_assistant_is_durable_before_ui_projection_on_abnormal_exit(tmp_path):
     """A visible interim assistant row must survive an immediate process exit.
 

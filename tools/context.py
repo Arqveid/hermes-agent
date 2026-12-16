@@ -546,3 +546,8 @@ class CallIds:
             "api_request_id": self.api_request_id or "",
             "conversation_id": self.conversation_id or "",
         }
+
+
+before_tool_handler: contextvars.ContextVar[Callable[[CallIds], None] | None] = contextvars.ContextVar(
+    "before_tool_handler", default=None,
+)

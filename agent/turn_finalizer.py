@@ -720,19 +720,15 @@ def finalize_turn(
         and messages[-1].get("role") == "tool"
         and not (getattr(agent, "_current_streamed_assistant_text", "") or "").strip()
     ):
-        _turn_exit_reason = "pending_tool_result"
         failed = True
-        final_response = ""
-        try:
-            if agent._turn_completion_explainer_enabled():
-                final_response = (
-                    agent._format_turn_completion_explanation("pending_tool_result", None) or ""
-                )
-        except Exception:
-            final_response = ""
+        if _turn_exit_reason != "session_persistence_failed":
+            _turn_exit_reason = "pending_tool_result"
+        final_response = _explain_abnormal_exit(agent, "", _turn_exit_reason, False, logger)
         if not final_response:
-            # The turn-completion explainer opt-out must not reintroduce the silent stop.
+            # Even with explanations disabled, close the tool tail without suggesting a blind retry.
             final_response = (
+                "No reply: session storage failed. Check what ran before repeating any action."
+                if _turn_exit_reason == "session_persistence_failed" else
                 "No reply: the turn stopped while a tool result was still pending. "
                 "Send `continue` to let the model summarize."
             )
